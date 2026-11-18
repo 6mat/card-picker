@@ -1,0 +1,9 @@
+data/
+.env
+auth.env
+*.bak-*
+__pycache__/
+.worktrees/
+plan.md
+plan-notes/
+docs/tech-review.md

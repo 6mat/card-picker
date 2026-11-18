@@ -1,0 +1,57 @@
+name: card-picker
+
+services:
+  app:
+    build: .
+    image: card-picker:local
+    command: python -u /app/app.py
+    restart: always
+    environment:
+      TZ: ${TZ:-UTC}   # offers expire at local midnight (set TZ in .env)
+      DATA_DIR: /data
+    # LLM_BASE_URL / LLM_API_KEY / LLM_MODEL for the quarterly categories check (any OpenAI-compatible API)
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      - ./app:/app:ro
+      - ./data:/data
+      - /usr/share/zoneinfo:/usr/share/zoneinfo:ro
+    # no ports: only `auth` can reach the app, so the login can't be skipped and the user headers can be trusted
+    logging:
+      driver: json-file
+      options: { max-size: "5m", max-file: "3" }
+
+  # login in front of the app (Authentik via OpenID Connect); secrets in auth.env
+  auth:
+    image: quay.io/oauth2-proxy/oauth2-proxy:v7.15.6
+    restart: always
+    depends_on: [app]
+    env_file: auth.env
+    command:
+      - --provider=oidc
+      - --oidc-issuer-url=https://${AUTH_HOST:?set AUTH_HOST in .env}/application/o/card-picker/
+      - --redirect-url=https://${CARDS_HOST:?set CARDS_HOST in .env}/oauth2/callback
+      - --upstream=http://app:8000
+      - --http-address=0.0.0.0:4180
+      - --reverse-proxy=true
+      - --email-domain=*
+      - --scope=openid profile email
+      - --code-challenge-method=S256
+      # Authentik's default email mapping always sends email_verified=false; who gets in is decided by the app's bindings in Authentik
+      - --insecure-oidc-allow-unverified-email=true
+      # default 30s cuts off card imports: the app gives each LLM model up to 120s and tries the next on failure
+      - --upstream-timeout=10m
+      - --cookie-secure=true
+      - --cookie-expire=720h
+      - --skip-provider-button=true
+      # install file, icons and the push service worker: no data, needed before/without a login
+      - --skip-auth-route=GET=^/manifest\.json$
+      - --skip-auth-route=GET=^/icon-(192|512)\.png$
+      - --skip-auth-route=GET=^/sw\.js$
+    # published for the reverse proxy; use "127.0.0.1:8796:4180" if the proxy runs on this host
+    ports:
+      - "8796:4180"
+    logging:
+      driver: json-file
+      options: { max-size: "5m", max-file: "3" }

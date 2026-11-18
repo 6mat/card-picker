@@ -1,0 +1,27 @@
+# Example Traefik file-provider config for card-picker. Fill in the marked spots:
+# (1) host name, (2) entryPoint and certResolver, (3) address of the machine running card-picker, (4) allowed source ranges.
+# Point Traefik at port 8796 (the login proxy), never at the app itself.
+http:
+  routers:
+    cards:
+      rule: "Host(`cards.example.com`)"          # (1)
+      entryPoints:
+        - https                                   # (2)
+      middlewares:
+        - cards-allow-list
+      service: cards
+      tls:
+        certResolver: <your-resolver>             # (2)
+
+  middlewares:
+    cards-allow-list:
+      ipAllowList:
+        sourceRange:                              # (4)
+          - "192.168.1.0/24"                      # e.g. your LAN
+          - "100.64.0.0/10"                       # e.g. your VPN's range
+
+  services:
+    cards:
+      loadBalancer:
+        servers:
+          - url: "http://192.168.1.10:8796"       # (3)
