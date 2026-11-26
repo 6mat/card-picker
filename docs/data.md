@@ -19,6 +19,7 @@ Back to [CLAUDE.md](../CLAUDE.md). One SQLite file, `data/cards.db`. Definitions
 | `push_subs` | `endpoint, info, username` | One row per subscribed browser |
 | `notified` | `key` | A push already sent (sent once) |
 | `store_cats` | `store, category` | Remembered category for a store. Shared by all logins |
+| `settings` | `username, key, value` | A login's Settings tab choices, `value` as JSON; a missing key = `DEFAULTS`. `nicks` keys are card ids |
 
 Deleting a store removes its `store_shares` rows, its own offers and its loyalty cards. Deleting a card removes its rules, offers, notes, proposals, shares and roundup rows (`on delete cascade`;
 `db()` turns foreign keys on).

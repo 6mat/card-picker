@@ -195,7 +195,7 @@ Shown under the card's edit form; kept by card name, so it survives deleting the
 
 ## Notifications (browser push)
 Cards page → **🔔 Turn on for this device** (needs the https address), then **Send a test**.
-Daily at 09:00 (and once at startup): offers ending within 3 days (to the card's or the store's people), a dated category that started in
+Once a day at your hour (Settings → Reminders, default 9:00; each kind can be turned off there): offers ending within 3 days (to the card's or the store's people), a dated category that started in
 the last week ("did you activate it?"), new quarter proposals, a rate no longer found on its card's page (weekly check),
 a blog post from the last two days whose title names one of your cards, and one message per person listing cards
 whose rates weren't checked for 90 days. Each is sent once.
@@ -203,6 +203,18 @@ The push signing key is `data/vapid_private.pem`; if it's lost, every device has
 notifications on again. The sender contact given to push services is
 `PUSH_CONTACT` in `app/app.py` (`https://` + `CARDS_HOST`). Messages travel through the browser's push service (Google's for Chrome,
 Mozilla's for Firefox), encrypted end to end.
+
+## Settings (⚙ tab, each login's own)
+- **Blogs searched for deals**: turn the built-in ones on or off, add your own (WordPress blogs: the app tries the blog's
+  search before saving it; public https sites only).
+- **Bank offer lists**: Doctor of Credit's Amex / Chase / Capital One offer tags on or off, or add another tag for cards
+  whose name has a word you give.
+- **Other lookups**: the quarterly roundup check, OpenStreetMap (Where am I, store type), Wikidata, and the AI. Off means
+  nothing is sent there; with AI off, "Fill offer" and card import say so and you type it yourself.
+- **Reminders**: the hour and which kinds. **Which card**: which category tiles show. **Offers**: days that count as
+  "ending soon", months of posts. **Card nicknames**: shown on Which card and Offers.
+- **Backup**: download your own cards, stores, loyalty cards, offers and settings as one JSON file; restore adds what's
+  missing (nothing is changed or deleted) and replaces the settings.
 
 ## Where am I?
 Needs the https address (browsers only share location with https pages). The phone's location goes

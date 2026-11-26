@@ -14,7 +14,8 @@ Back to [CLAUDE.md](../CLAUDE.md). Every function has a docstring; this page say
 | `ISSUERS` | Bank names stripped from a card name before searching blogs |
 | `CARD_TEMPLATE`, `CARD_EXAMPLE` | The one card JSON format (import, paste, export) |
 | `OPENCARDS` | Address of opencard-db's export |
-| `NOTIFY_HOUR`, `PUSH_CONTACT` | Daily job hour (9); contact sent to push services (`https://` + `CARDS_HOST`) |
+| `DEFAULTS`, `REMINDERS` | Settings keys and their defaults; reminder kinds |
+| `PUSH_CONTACT` | Contact sent to push services (`https://` + `CARDS_HOST`) |
 | `VISIBLE` | SQL fragment: cards I own or that are shared with me (needs `:me`, alias `c`) |
 | `STORE_VISIBLE` | The same for stores (alias `s`) |
 
@@ -57,9 +58,16 @@ checked_url, heading`, optional `id, news, facts, error`. A rule is `(cat, rate,
 
 ## Jobs and push
 - `check_roundup` + `check_proposals` + `ask_llm`: newest quarterly post → proposals for cards marked rotating.
-- `daily_loop` (thread): at start and daily at 09:00 runs `check_roundup`, `daily_reminders`, `recheck_due`
-  (weekly page check per card), `news_push`, `stale_push` (one push per owner listing stale cards,
-  key = card ids + dates). One failing job doesn't stop the others.
+- `daily_loop` (thread): at start and every hour: `check_roundup` once a day, then for the logins `due_users` returns
+  (their Settings hour has come, not yet run today) `daily_reminders`, `recheck_due` (weekly page check per card),
+  `news_push`, `stale_push` (one push per owner listing stale cards, key = card ids + dates), `proposals_push`.
+  `wanted()` drops kinds a login turned off. One failing job doesn't stop the others.
+
+## Settings
+- `prefs`/`set_pref`: a login's Settings (table `settings`, JSON values, `DEFAULTS` for unsaved keys).
+- `blog_sources`, `offer_tags`: the blogs and Doctor of Credit tags a login uses; custom blogs go through `feed(checked=True)`
+  (public https, redirects checked). `AI.on` (thread-local, set per POST) makes `llm_json` refuse when AI is off.
+- `settings_page`, `save_settings` (one form section per POST), `backup` / `restore` (`/settings/backup.json`, `/settings/restore`).
 - `push(title, body, url, users)`, `notify_once(key, …)`: Web Push; `notified` makes each message go once.
 - `vapid`, `vapid_public`: the push signing key in `data/vapid_private.pem`.
 - `nearby(lat, lon)`: named places within about 100 m.

@@ -92,7 +92,12 @@ CATEGORY_HINTS = {"dining": "restaurants takeout delivery food", "streaming": "n
                   "transit": "uber lyft taxi bus train parking", "online shopping": "online web internet shop"}
 VAPID_FILE = os.path.join(os.path.dirname(DB), "vapid_private.pem")
 PUSH_CONTACT = "https://" + os.environ.get("CARDS_HOST", "cards.example.com")  # VAPID 'sub': who push services contact about this sender
-NOTIFY_HOUR = 9  # daily reminders go out at 09:00 local time
+# Settings tab: each login's own choices (table settings, JSON values); a key never saved is its default here
+DEFAULTS = {"blogs_off": [], "my_blogs": [], "tags_off": [], "my_tags": [], "roundup": True, "places": True, "wikidata": True,
+            "ai": True, "remind_hour": 9, "remind_off": [], "tiles_off": [], "soon_days": 7, "post_months": 4, "nicks": {}}
+REMINDERS = {"ending": "An offer ends within 3 days", "quarter": "A card’s new quarter started (did you activate it?)",
+             "roundup": "New quarterly categories to review", "news": "A new blog post names one of your cards",
+             "recheck": "A card’s page no longer shows a saved rate", "stale": "Rates not checked for 90 days"}
 _vapid = None
 _feed_cache = {}  # shortcut: grows by one entry per distinct feed URL, fine for a few people; add eviction if it grows
 _guess_cache = {}  # shortcut: one entry per distinct store typed, fine for a few people; add eviction if it grows
@@ -135,6 +140,7 @@ create table if not exists shares(card_id integer not null references cards(id) 
   username text not null, primary key(card_id, username));
 create table if not exists notified(key text primary key);
 create table if not exists store_cats(store text primary key, category text not null);
+create table if not exists settings(username text not null, key text not null, value text not null, primary key(username, key));
 create table if not exists card_history(id integer primary key, card_id integer, card_name text not null, at text not null,
   action text not null, source text not null, url text not null default '', changes text not null default '');
 """
@@ -199,6 +205,26 @@ def card_users(con, cid):
     """Everyone who should hear about a card: its owner and the people it's shared with."""
     return [u for (u,) in con.execute("select owner from cards where id = ? union select username from shares "
                                       "where card_id = ?", (cid, cid))]
+
+
+def prefs(con, me):
+    """me's Settings: DEFAULTS with what they changed (a fresh copy, safe to change)."""
+    got = {k: json.loads(v) for k, v in con.execute("select key, value from settings where username = ?", (me,)) if k in DEFAULTS}
+    return {**json.loads(json.dumps(DEFAULTS)), **got}
+
+
+def set_pref(con, me, key, value):
+    con.execute("insert or replace into settings values (?, ?, ?)", (me, key, json.dumps(value)))
+
+
+def blog_sources(p):
+    """name -> address of the blogs to search: the built-in ones left on, then your own."""
+    return {**{n: u for n, u in SOURCES.items() if n not in p["blogs_off"]}, **dict(p["my_blogs"])}
+
+
+def offer_tags(p):
+    """Doctor of Credit's bank-offer tags to show: tag -> (heading, words in a card name), built-in ones left on, then yours."""
+    return {**{t: v for t, v in OFFER_TAGS.items() if t not in p["tags_off"]}, **{t: (h, (w,)) for t, h, w in p["my_tags"]}}
 
 
 def store_users(con, sid):
@@ -503,16 +529,22 @@ def rss_items(raw, site, keep_text=False):
     return [i for i in items if i[1].startswith(site)]
 
 
-def feed(url, keep_text=False):
+def feed(url, keep_text=False, checked=False):
     """[(title, link, text, date)] from a blog's RSS feed, cached an hour. None if unreadable (retried after 10 min).
     The post text is only kept when asked for: a search feed can be over a megabyte."""
     hit = _feed_cache.get(url)
     if hit and time.time() - hit[0] < 3600:
         return hit[1]
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (card-picker)"})
-    try:
-        with urllib.request.urlopen(req, timeout=8) as r:
-            items = rss_items(r.read(), "{0.scheme}://{0.netloc}/".format(urllib.parse.urlsplit(url)), keep_text)
+    try:  # checked: an address someone typed (their own blog), so public https only, redirects too
+        req = urllib.request.Request(public_https(url) if checked else url, headers={"User-Agent": "Mozilla/5.0 (card-picker)"})
+        try:
+            with (urllib.request.build_opener(_CheckedRedirect).open(req, timeout=8) if checked else urllib.request.urlopen(req, timeout=8)) as r:
+                raw = r.read()
+        except urllib.error.HTTPError as ex:  # some blogs (One Mile at a Time) send their search feed with status 404
+            if ex.code != 404 or "xml" not in (ex.headers.get("Content-Type") or ""):
+                raise
+            raw = ex.read()
+        items = rss_items(raw, "{0.scheme}://{0.netloc}/".format(urllib.parse.urlsplit(url)), keep_text)
     except Exception as ex:  # a dead feed only hides a panel
         print("feed failed:", url, ex, file=sys.stderr, flush=True)
         # remembered, so a slow site doesn't cost 8s on every look
@@ -579,15 +611,18 @@ def title_ended(title, posted, today):
     return end.isoformat() < today
 
 
-def posts(term, n=8):
-    """Search every blog in SOURCES at once -> ([(title, link, date, blog)], [blogs that didn't answer])."""
-    term = " ".join(term.split())[:80]
+def posts(term, n=8, sources=None):
+    """Search the blogs (`sources`: name -> address, default every blog in SOURCES) at once ->
+    ([(title, link, date, blog)], [blogs that didn't answer])."""
+    term, sources = " ".join(term.split())[:80], SOURCES if sources is None else sources
+    if not sources:
+        return [], []
 
     def one(blog):
-        got = feed(SOURCES[blog] + "?" + urllib.parse.urlencode({"s": term, "feed": "rss2"}))
+        got = feed(sources[blog] + "?" + urllib.parse.urlencode({"s": term, "feed": "rss2"}), checked=blog not in SOURCES)
         return None if got is None else [(t, l, d, blog) for t, l, _, d in got]
-    with concurrent.futures.ThreadPoolExecutor(len(SOURCES)) as pool:
-        got = dict(zip(SOURCES, pool.map(one, SOURCES)))
+    with concurrent.futures.ThreadPoolExecutor(len(sources)) as pool:
+        got = dict(zip(sources, pool.map(one, sources)))
     return (pick_posts([p for r in got.values() if r for p in r], term, date.today().isoformat(), n),
             [blog for blog, r in got.items() if r is None])
 
@@ -618,9 +653,14 @@ def json_in(text):
     return json.loads(m[0])
 
 
+AI = threading.local()  # .on = False while a request runs for a login who turned AI off in Settings
+
+
 def llm_json(prompt):
     """Chat call to the OpenAI-compatible API in .env, answer parsed as JSON. With several models in
     LLM_MODEL, the next one is tried when one is rate-limited, gone, or replies with unusable JSON."""
+    if not getattr(AI, "on", True):
+        raise ValueError("AI is off in Settings, so nothing was sent to it")
     models = [m.strip() for m in LLM_MODEL.split(",") if m.strip()]
     if not (LLM_BASE_URL and models):
         raise ValueError("set LLM_BASE_URL and LLM_MODEL in .env first")
@@ -1159,8 +1199,9 @@ def check_roundup():
             if not con.execute("select 1 from cards where rotating = 1").fetchone():
                 return "No card is marked 'rotating categories' (tick it on the card's form)."
             # only cards this roundup hasn't seen: ones added (or people who joined) after the last check
-            new = con.execute("select id, name from cards where rotating = 1 and id not in "
-                              "(select card_id from roundup_cards where link = ?)", (link,)).fetchall()
+            new = [(i, n) for i, n, owner in con.execute("select id, name, owner from cards where rotating = 1 and id not in "
+                   "(select card_id from roundup_cards where link = ?)", (link,)).fetchall()
+                   if (p := prefs(con, owner))["roundup"] and p["ai"]]
             cats = all_categories(con)
         if not new:
             return f"Already checked: {title}"
@@ -1181,11 +1222,6 @@ def check_roundup():
             con.executemany("""insert into proposals(card_id, category, rate, starts, ends, post_title, post_link)
                 values (?,?,?,?,?,?,?)""", [(*r, title, link) for r in rows])
             con.executemany("insert or ignore into roundup_cards values (?, ?)", [(link, i) for i, _ in new])
-        with db() as con:
-            owners = {o for (o,) in con.execute(f"select owner from cards where id in ({','.join('?' * len(rows))})",
-                                                 [r[0] for r in rows])} if rows else set()
-        for owner in owners:
-            push("New quarter categories", "Changes to review and activate.", "/cards", [owner])
         return f"{title}: {len(rows)} change(s) to review."
     return "No quarterly roundup in the feed."
 
@@ -1262,7 +1298,23 @@ def notify_once(key, title, body, url, users):
                 con.execute("insert or ignore into notified values (?)", (f"{key}:{user}",))
 
 
-def daily_reminders(today):
+def due_users(con, now, done):
+    """{login: Settings} of everyone whose reminder hour (Settings) has come today and who hasn't had today's run
+    (`done`: login -> day of their last run)."""
+    today, out = now.date().isoformat(), {}
+    for (u,) in con.execute("select owner from cards union select owner from stores union select username from push_subs"):
+        p = prefs(con, u)
+        if done.get(u) != today and now.hour >= p["remind_hour"]:
+            out[u] = p
+    return out
+
+
+def wanted(due, users, kind):
+    """The users who are due now and leave reminder `kind` (REMINDERS) on."""
+    return [u for u in users if u in due and kind not in due[u]["remind_off"]]
+
+
+def daily_reminders(today, due):
     soon = (date.fromisoformat(today) + timedelta(days=3)).isoformat()
     week_ago = (date.fromisoformat(today) - timedelta(days=7)).isoformat()
     with db() as con:
@@ -1275,40 +1327,44 @@ def daily_reminders(today):
         offer_users = {r[0]: card_users(con, r[1]) if r[1] else store_users(con, r[2]) for r in ending}
     for i, cid, sid, card, merchant, deal, ends in ending:
         notify_once(f"offer:{i}", f"Offer ends {ends}", f"{merchant or 'Any store'}: {deal} " + (f"on {card}" if cid else "(store's own deal)"),
-                    "/?" + urllib.parse.urlencode({"q": merchant}) if merchant else "/offers", offer_users[i])
+                    "/?" + urllib.parse.urlencode({"q": merchant}) if merchant else "/offers", wanted(due, offer_users[i], "ending"))
     for cid, card, starts, what in starting:
         notify_once(f"start:{cid}:{starts}", f"{card}: new quarter started",
-                    f"{what} from {starts}. Did you activate it?", "/cards", users[cid])
+                    f"{what} from {starts}. Did you activate it?", "/cards", wanted(due, users[cid], "quarter"))
 
 
-def recheck_due(today):
-    """Once a week per card: read its page again and tell the owner when a rate that was there is gone."""
+def recheck_due(today, due):
+    """Once a week per card of the logins due now: read its page again and tell the owner when a rate that was there is gone."""
     week_ago = (date.fromisoformat(today) - timedelta(days=7)).isoformat()
     with db() as con:  # never checked ('') counts as due
-        due = con.execute("select id, name, owner from cards where source_url != '' and checked < ? and (base_quote != '' or id in (select card_id from rules where quote != ''))", (week_ago,)).fetchall()
-    for cid, name, owner in due:
+        cards = con.execute("select id, name, owner from cards where source_url != '' and checked < ? and (base_quote != '' or id in (select card_id from rules where quote != ''))", (week_ago,)).fetchall()
+    for cid, name, owner in cards:
+        if owner not in due:
+            continue
         try:
             new = verify_card(cid)[2]
         except ValueError as ex:  # page down or blocked: tried again tomorrow
             print("weekly check failed:", name, ex, file=sys.stderr, flush=True)
             continue
-        if new:
+        if new and wanted(due, [owner], "recheck"):
             push(f"{name}: check its rates", "Not found on the card's page: " + ", ".join(new), f"/cards?edit={cid}", [owner])
 
 
-def news_push(today):
-    """The newest blog post from the last two days that names a card in its title -> one push to the card's people."""
+def news_push(today, due):
+    """The newest blog post from the last two days that names a card in its title -> one push to each of the card's
+    people due now, from the blogs their Settings leave on."""
     floor = (date.fromisoformat(today) - timedelta(days=2)).isoformat()
     with db() as con:
         cards = [(name, term or card_term(name), card_users(con, cid))
                  for cid, name, term in con.execute("select id, name, news_term from cards").fetchall()]
     for name, term, users in cards:
-        for title, link, when, blog in posts(term)[0][:1]:  # title matches come first, newest first
-            if when >= floor and all(w in title.lower() for w in term.lower().split()):
-                notify_once("post:" + link, f"{name}: new on {blog}", title, link, users)
+        for u in wanted(due, users, "news"):
+            for title, link, when, blog in posts(term, sources=blog_sources(due[u]))[0][:1]:  # title matches first, newest first
+                if when >= floor and all(w in title.lower() for w in term.lower().split()):
+                    notify_once("post:" + link, f"{name}: new on {blog}", title, link, [u])
 
 
-def stale_push(today):
+def stale_push(today, due):
     """One push per owner naming every card whose rates are stale; sent again only when that set or its dates change."""
     with db() as con:
         rows = con.execute("select id, name, owner, checked, looked from cards order by name").fetchall()
@@ -1318,25 +1374,45 @@ def stale_push(today):
             by_owner.setdefault(owner, []).append((cid, name, max(checked, looked)))
     for owner, cards in by_owner.items():
         notify_once("stale:" + ",".join(f"{cid}@{last}" for cid, _, last in cards), "Rates not checked for 90 days",
-                    ", ".join(n for _, n, _ in cards), "/cards", [owner])
+                    ", ".join(n for _, n, _ in cards), "/cards", wanted(due, [owner], "stale"))
+
+
+def proposals_push(due):
+    """Quarterly changes waiting on the Cards screen -> one push per roundup post to each owner due now."""
+    with db() as con:
+        rows = con.execute("select distinct p.post_link, c.owner from proposals p join cards c on c.id = p.card_id").fetchall()
+    for link, owner in rows:
+        notify_once("roundup:" + link, "New quarter categories", "Changes to review and activate.", "/cards",
+                    wanted(due, [owner], "roundup"))
 
 
 def daily_loop():
-    """Roundup check, reminders, the weekly page check and blog news: once at startup (restarts don't skip a day),
-    then daily at NOTIFY_HOUR."""
+    """At start and then every hour on the hour: the roundup check once a day, then reminders, the weekly page check and
+    blog news for each login whose reminder hour (Settings, default 9:00) has come, once a day each. A restart runs
+    them again; notify_once keeps that from repeating a push."""
     time.sleep(10)
+    day, done = "", {}
     while True:
-        today = date.today().isoformat()
-        for job in (lambda: print("roundup check:", check_roundup(), flush=True),
-                    lambda: daily_reminders(today), lambda: recheck_due(today), lambda: news_push(today),
-                    lambda: stale_push(today)):
+        now = datetime.now()
+        today, due = now.date().isoformat(), {}
+        jobs = [lambda: print("roundup check:", check_roundup(), flush=True)] if today != day else []
+        day = today
+        try:
+            with db() as con:
+                due = due_users(con, now, done)
+        except Exception as ex:
+            print("daily job failed:", ex, file=sys.stderr, flush=True)
+        if due:
+            jobs += [lambda: daily_reminders(today, due), lambda: recheck_due(today, due), lambda: news_push(today, due),
+                     lambda: stale_push(today, due), lambda: proposals_push(due)]
+        for job in jobs:
             try:
                 job()
             except Exception as ex:  # one bad day must not stop the loop
                 print("daily job failed:", ex, file=sys.stderr, flush=True)
-        now = datetime.now()
-        nxt = now.replace(hour=NOTIFY_HOUR, minute=0, second=0, microsecond=0)
-        time.sleep(((nxt if nxt > now else nxt + timedelta(days=1)) - now).total_seconds())
+        done.update(dict.fromkeys(due, today))
+        nxt = (now + timedelta(hours=1)).replace(minute=0, second=0, microsecond=0)
+        time.sleep(max(60, (nxt - datetime.now()).total_seconds()))
 
 
 e = html.escape
@@ -1410,7 +1486,7 @@ table{display:block;overflow-x:auto} tbody{display:table;width:100%}
  text-decoration:none;color:var(--ink);background:var(--pico-card-background-color);overflow-wrap:anywhere}
 .tile .pct{font-size:1.4rem;font-weight:700;line-height:1.2;color:var(--pico-primary);font-variant-numeric:tabular-nums}
 .tile .muted{font-size:.85rem}
-#chips{margin-bottom:1rem} .sub{font-size:1rem;margin:1rem 0 .5rem} p.ok{background:#0a02;padding:.2rem .4rem;border-radius:.3rem}
+input.short{width:5.5rem;display:inline-block;margin:0 .3rem} #chips{margin-bottom:1rem} .sub{font-size:1rem;margin:1rem 0 .5rem} p.ok{background:#0a02;padding:.2rem .4rem;border-radius:.3rem}
 .chip{display:inline-block;margin:.2rem;padding:.35rem .8rem;border:1px solid #888;border-radius:2rem;text-decoration:none;color:var(--ink)}
 .chip[aria-current]{background:var(--pico-primary-background);color:var(--pico-primary-inverse);border-color:transparent;font-weight:600}
 .tag{display:inline-block;margin:.15rem;padding:.1rem .6rem;border-radius:1rem;background:#8882;font-size:.9em}
@@ -1539,12 +1615,13 @@ PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <body><header><nav aria-label="Main"><ul><li><strong>Card picker</strong></li></ul>{tabs}<ul><li>{who}</li></ul></nav></header>
 <main>{err}{body}</main>{js}</body></html>"""
 
-TABS = (("/", "🔎", "Which card"), ("/stores", "🏪", "Stores"), ("/offers", "🎁", "Offers"), ("/cards", "💳", "Cards"))
+TABS = (("/", "🔎", "Which card"), ("/stores", "🏪", "Stores"), ("/offers", "🎁", "Offers"), ("/cards", "💳", "Cards"),
+        ("/settings", "⚙", "Settings"))
 TAB_PATHS = {"/stores": ("/stores", "/loyalty"), "/offers": ("/offers", "/posts", "/read"), "/cards": ("/cards", "/shares", "/proposals", "/roundup", "/push")}
 
 
 def tabs(path):
-    """The four screens, the one this address belongs to marked. A bar along the bottom on a phone."""
+    """The five screens, the one this address belongs to marked. A bar along the bottom on a phone."""
     here = urllib.parse.urlsplit(path).path
     here = next((tab for tab, starts in TAB_PATHS.items() if here.startswith(starts)), here)
     return '<ul class="tabs">' + "".join(
@@ -1694,15 +1771,16 @@ def card_options(con, me, selected="", first=""):
         f'<option value="{i}"{" selected" if str(i) == selected or len(cards) == 1 and not first else ""}>{e(n)}</option>' for i, n in cards)
 
 
-def store_category(con, store, site):
-    """(category, where it came from) for a store name: your earlier pick, else the map, else Wikidata."""
+def store_category(con, store, site, p=DEFAULTS):
+    """(category, where it came from) for a store name: your earlier pick, else the map, else Wikidata
+    (each lookup only if `p`, the login's Settings, leaves it on)."""
     row = con.execute("select category from store_cats where store = ?", (store,)).fetchone()
     if row:
         return row[0], "picked before"
-    cat = guess_category(store)
+    cat = guess_category(store) if p["places"] else None
     if cat:
         return cat, "from the map"
-    cat = wikidata_category(store, site)
+    cat = wikidata_category(store, site) if p["wikidata"] else None
     return (cat, "from Wikidata") if cat else (None, "")
 
 
@@ -1718,8 +1796,10 @@ def usd(v):
 def card_rows(con, me):
     """Which card's inputs (results() and /data.json): [(id, name (+ " (owner’s)"), base_rate, point_value, mine)]
     and the rules of those cards [(card_id, category, rate, starts, ends, notes)]."""
-    return (con.execute(f"""select id, name || case when owner = :me then '' else ' (' || owner || '’s)' end,
-        base_rate, point_value, owner = :me from cards c where {VISIBLE} order by name""", {"me": me}).fetchall(),
+    nicks = prefs(con, me)["nicks"]
+    return ([(i, nicks.get(str(i)) or n, *rest) for i, n, *rest in con.execute(
+        f"""select id, name || case when owner = :me then '' else ' (' || owner || '’s)' end,
+        base_rate, point_value, owner = :me from cards c where {VISIBLE} order by name""", {"me": me})],
             con.execute(f"""select r.card_id, r.category, r.rate, r.starts, r.ends, r.notes from rules r
         join cards c on c.id = r.card_id where {VISIBLE}""", {"me": me}).fetchall())
 
@@ -1728,6 +1808,8 @@ def results(con, me, q, at="", site="", mine_only=False, a=""):
     """The answer part of the home page; also sent alone (?part=1) when a chip or search swaps it in place.
     mine_only (cookie mine=1, F5): rank only :me's own cards. a (F2): "about how much?", ranks by dollars back."""
     rows, rules = card_rows(con, me)
+    p = prefs(con, me)
+    faces = {i: face(n) for i, n in con.execute(f"select id, name from cards c where {VISIBLE}", {"me": me})}
     shared = any(not r[4] for r in rows)
     cards = [r[:4] for r in rows if r[4] or not mine_only]
     own = {r[0] for r in rows if r[4]}
@@ -1764,11 +1846,11 @@ def results(con, me, q, at="", site="", mine_only=False, a=""):
             found = store_match(con, me, shop)
             if len(found) == 1:  # a saved store: its own name in the box, so a wrong partial match shows
                 shop, cat = found[0]
-                key, how = (cat, "saved store") if cat else store_category(con, shop.strip().lower(), site)
+                key, how = (cat, "saved store") if cat else store_category(con, shop.strip().lower(), site, p)
                 if not key:  # saved without a category and not guessed: ask for it, as FIND_JS does
                     found = []
             elif not found:
-                key, how = store_category(con, shop.strip().lower(), site)
+                key, how = store_category(con, shop.strip().lower(), site, p)
     b = [box, bad]
     if key:
         store = shop.strip().lower() or key
@@ -1815,7 +1897,7 @@ def results(con, me, q, at="", site="", mine_only=False, a=""):
         forget = (f'<form method="post" action="/stores/forget"><input type="hidden" name="store" value="{e(store)}">'
                   '<button class="quiet small">Forget this pick</button></form>') if how == "picked before" else ""
         b.append(f'''<div class="hero"><div class="where"><span>{icon(key)}{e(f"{shop} · {key}" if shop else key)}{f" ({e(how)})" if how else ""}</span>{forget}</div>
-<div class="face face-{face(name)}"><h2 tabindex="-1">Use {e(name)}</h2><p class="big">{fmt(pct)} back{f" <small>on {usd(amount)}</small>" if amount else ""}</p>
+<div class="face face-{faces[cid]}"><h2 tabindex="-1">Use {e(name)}</h2><p class="big">{fmt(pct)} back{f" <small>on {usd(amount)}</small>" if amount else ""}</p>
 <p>{rate:g}x {"on " + e(key) if matched else "base rate" if skipped or any(x[3] for x in ranked) else "base rate (no card has a special rate for " + e(key) + " right now)"}{f"<br>{e(nt)}" if nt else ""}</p>{note_line(cid, rate, matched, skipped)}{why}{mine_line(ranked, own, fmt)}</div>'''
                  + "".join(f'<p class="offer"{f" data-ends={e(end)}" if end else ""}>🎁 <b>{e(m)}</b>: {e(d)} '
                            f'{"on " + e(c) if c else "(store’s own deal)"} <span class=muted>({"ends " + e(end) if end else "no end date"})'
@@ -1842,7 +1924,8 @@ def results(con, me, q, at="", site="", mine_only=False, a=""):
         label = ""
     else:
         iso_today = today.isoformat()
-        tiles = [(c, rank(cards, rules, c, iso_today)[0]) for c in sorted({r[1] for r in rules if active(r[3], r[4], iso_today)})]
+        tiles = [(c, rank(cards, rules, c, iso_today)[0]) for c in sorted({r[1] for r in rules if active(r[3], r[4], iso_today)})
+                 if c not in p["tiles_off"]]
         base = rank(cards, [], "", iso_today)[0]
         b.append('<h2 class="sub">Your best card by category</h2><div class="tiles">' + "".join(
             f'<a class="tile go" href="/?{e(urllib.parse.urlencode({"q": c}))}"><span>{icon(c)}{e(c)}</span>'
@@ -1966,7 +2049,7 @@ function offlineAnswer(url, d, mine) {
     b.push(`<article class="hero"><h2 tabindex="-1">What kind of store is ${h(q)}?</h2><p>Tap a category below.</p></article>`);
     label = "";
   } else {
-    const tiles = [...new Set(d.rules.filter(r => active(r[3], r[4], today)).map(r => r[1]))].sort(), base = rank(cards, [], "", today)[0];
+    const tiles = [...new Set(d.rules.filter(r => active(r[3], r[4], today)).map(r => r[1]))].sort().filter(c => !d.tiles_off.includes(c)), base = rank(cards, [], "", today)[0];
     b.push('<h2 class="sub">Your best card by category</h2><div class="tiles">' + tiles.map(c => [c, rank(cards, d.rules, c, today)[0]])
       .map(([c, [v, n]]) => `<a class="tile go" href="/?${h(new URLSearchParams({q: c}))}"><span>${icon(c)}${h(c)}</span>`
         + `<span class="pct">${g(v)}%</span><span class="muted">${h(n)}</span></a>`).join("")
@@ -2060,11 +2143,12 @@ def ends_in(end, today):
 def live_offers(con, me, today, store=None):
     """[(id, card name or None, merchant, deal, ends, added, card_id, spend, back, back_pct, cap)] of the offers :me sees that haven't ended, soonest end first;
     with `store` (lower case) only those whose merchant matches it (one name inside the other, as the answer matches)."""
-    return con.execute(f"""select o.id, c.name, o.merchant, o.deal, o.ends, o.added, o.card_id, o.spend, o.back, o.back_pct, o.cap
+    nicks = prefs(con, me)["nicks"]
+    return [(r[0], nicks.get(str(r[6])) or r[1], *r[2:]) for r in con.execute(f"""select o.id, c.name, o.merchant, o.deal, o.ends, o.added, o.card_id, o.spend, o.back, o.back_pct, o.cap
         from offers o left join cards c on c.id = o.card_id
         where {OFFER_VISIBLE} and (o.ends is null or o.ends >= :today)
         and (:store is null or o.merchant != '' and (instr(lower(o.merchant), :store) or instr(:store, lower(o.merchant))))
-        order by o.ends is null, o.ends, o.merchant""", {"me": me, "today": today.isoformat(), "store": store}).fetchall()
+        order by o.ends is null, o.ends, o.merchant""", {"me": me, "today": today.isoformat(), "store": store})]
 
 
 def offer_items(rows, today):
@@ -2085,7 +2169,8 @@ def offline_data(con, me):
     """GET /data.json (offline-b): what Which card needs to answer on this phone without the app, only rows :me may see
     (the same queries as results()). FIND_JS ranks it when the app can't be reached."""
     cards, rules = card_rows(con, me)
-    return {"me": me, "cards": cards, "rules": rules, "faces": {c[0]: face(c[1]) for c in cards},
+    return {"me": me, "cards": cards, "rules": rules, "tiles_off": prefs(con, me)["tiles_off"],
+            "faces": {i: face(n) for i, n in con.execute(f"select id, name from cards c where {VISIBLE}", {"me": me})},
             "offers": live_offers(con, me, date.today()),
             "notes": con.execute(f"""select n.store, n.card_id, n.rate, n.earned, n.by, n.at from notes n
                 join cards c on c.id = n.card_id where {VISIBLE}""", {"me": me}).fetchall(),
@@ -2105,14 +2190,14 @@ def home(con, me, q, at="", site="", mine_only=False, a=""):
  placeholder="optional" aria-label="About how much? (optional)"></label>
 <datalist id="cats">{"".join(f'<option value="{e(c)}">' for c in all_categories(con, me) + [n for (n,) in con.execute(
     f"select distinct name from stores s where {STORE_VISIBLE} order by name", {"me": me})])}</datalist></form>
-<p><button type="button" id="near" class="quiet">📍 Where am I?</button></p><div id="places" role="status"></div>
+<p{"" if prefs(con, me)["places"] else " hidden"}><button type="button" id="near" class="quiet">📍 Where am I?</button></p><div id="places" role="status"></div>
 <section id="results" aria-live="polite" data-me="{e(me)}">{results(con, me, q, at, site, mine_only, a)}</section>''' + FIND_JS
 
 
 def offers_page(con, me, pre):
     """One way to add an offer (from a link, or by hand: a card, a store, or a card at a store), the saved offers by
     when they end, and deal posts for your cards and your stores. `pre` fills the form: card, merchant, deal, ends."""
-    today = date.today()
+    today, p = date.today(), prefs(con, me)
     cards = con.execute(f"select id, name, news_term from cards c where {VISIBLE} order by name", {"me": me}).fetchall()
     stores = [n for (n,) in con.execute(f"select distinct name from stores s where {STORE_VISIBLE} order by name", {"me": me})]
     offers = live_offers(con, me, today)
@@ -2134,24 +2219,254 @@ its login, so add those by hand.</p>
 <label>Up to $ (only for %) <input name="cap" type="number" inputmode="decimal" min="0" step="0.01" value="{e(nums.get("cap", ""))}"></label>
 <label>Ends (optional) <input name="ends" type="date" min="{today.isoformat()}" value="{e(pre.get("ends", ""))}"></label>
 <button>Add offer</button></form></details>''']
-    week = (today + timedelta(days=7)).isoformat()
+    week = (today + timedelta(days=p["soon_days"])).isoformat()
     soon = [o for o in offers if o[4] and o[4] <= week]
     later = [o for o in offers if o not in soon]
     b.append(f"<h2>Saved offers ({len(offers)})</h2>" + ("<p class=muted>None yet. Add one above, or from a post below.</p>" if not offers else
-             (f"<h3 class=sub>Ending within a week</h3>{offer_items(soon, today)}" if soon else "")
+             (f"<h3 class=sub>Ending within {'a week' if p['soon_days'] == 7 else str(p['soon_days']) + ' days'}</h3>{offer_items(soon, today)}" if soon else "")
              + (f"<h3 class=sub>{'Later' if soon else 'All'}</h3>{offer_items(later, today)}" if later else "")))
     b.append("<h2>Found on the web</h2><p class=muted>Only posts whose title names the card or store and reads as a deal "
-             "(a % or $ amount, an offer), from the last 4 months; discussions, roundups and ended deals are left out. "
+             f"(a % or $ amount, an offer), from the last {p['post_months']} months; discussions, roundups and ended deals are left out. "
              "“Read here” shows the post: select the offer and the AI fills the form.</p>")
     if cards:
         b.append("<h3 class=sub>For your cards</h3>")
     for i, n, term in cards:  # under each card: its bank's offer list (if Doctor of Credit has one), then its deals
-        b += [lazy_posts(f"{n}: {heading} (Doctor of Credit)", tag=tag, card=i)
-              for tag, (heading, words) in OFFER_TAGS.items() if any(w in n.lower() for w in words)]
-        b.append(lazy_posts(f"{n}: deals", q=term or card_term(n), card=i))
+        shown = p["nicks"].get(str(i)) or n
+        b += [lazy_posts(f"{shown}: {heading} (Doctor of Credit)", tag=tag, card=i)
+              for tag, (heading, words) in offer_tags(p).items() if any(w in n.lower() for w in words)]
+        b.append(lazy_posts(f"{shown}: deals", q=term or card_term(n), card=i))
     if stores:
         b.append("<h3 class=sub>For your stores</h3>" + "".join(lazy_posts(f"{n}: deals", q=n, merchant=n) for n in stores))
     return "".join(b)
+
+
+def settings_page(con, me, note=""):
+    """Settings: what this login's screens, searches and reminders use (prefs()), and a backup of their own data."""
+    p = prefs(con, me)
+    box = lambda name, value, on, label: (f'<label><input type="checkbox" name="{name}" value="{e(value)}"{" checked" if on else ""}> '
+                                         f'{label}</label>')
+    form = lambda section, inner, button="Save": (f'<form method="post" action="/settings" id="{section}"><input type="hidden" name="section" '
+                                                  f'value="{section}">{inner}<button>{button}</button></form>')
+    remove = lambda section, value, label: (f'<form method="post" action="/settings" class="inline"><input type="hidden" name="section" '
+                                            f'value="{section}"><input type="hidden" name="name" value="{e(value)}">{label} '
+                                            f'<button class="small quiet">Remove</button></form>')
+    ai_on = bool(LLM_BASE_URL and LLM_MODEL)
+    ai_where = (f"{urllib.parse.urlsplit(LLM_BASE_URL).hostname}, model {', '.join(m.strip() for m in LLM_MODEL.split(',') if m.strip())}"
+                if ai_on else "none set up (LLM_BASE_URL and LLM_MODEL in .env)")
+    iso_today = date.today().isoformat()
+    tiles = sorted({c for (c,) in con.execute(f"""select r.category from rules r join cards c on c.id = r.card_id where {VISIBLE}
+        and (r.starts is null or r.starts <= :t) and (r.ends is null or r.ends >= :t)""", {"me": me, "t": iso_today})} | set(p["tiles_off"]))
+    cards = con.execute(f"""select id, name || case when owner = :me then '' else ' (' || owner || '’s)' end from cards c
+        where {VISIBLE} order by name""", {"me": me}).fetchall()
+    b = ["<h1>Settings</h1>", f'<p class="ok" role="status">{e(note)}</p>' if note else "",
+         '<p class="muted">Only for you: other logins keep their own settings.</p>',
+         "<h2>Blogs searched for deals</h2><p class=muted>Offers → Found on the web, store answers, and the new-post reminder.</p>",
+         form("blogs", "".join(box("blog", n, n not in p["blogs_off"], f'{e(n)} <span class=muted>{e(urllib.parse.urlsplit(u).hostname)}</span>')
+                               for n, u in SOURCES.items())),
+         "".join(f"<div>{remove('del_blog', n, e(n) + ' <span class=muted>' + e(urllib.parse.urlsplit(u).hostname) + '</span>')}</div>"
+                 for n, u in p["my_blogs"]),
+         '<details><summary>＋ Add a blog</summary><form method="post" action="/settings"><input type="hidden" name="section" value="add_blog">'
+         '<label>Name <input name="name" required maxlength="40" placeholder="e.g. One Mile at a Time"></label>'
+         '<label>Address <input name="url" type="url" required placeholder="https://onemileatatime.com/"></label>'
+         '<p class="muted">Works with blogs that run WordPress (most deal blogs): the app checks the blog’s search before saving it.</p>'
+         '<button>Add blog</button></form></details>',
+         "<h2>Bank offer lists</h2><p class=muted>Doctor of Credit’s list of a bank’s offers, shown under each card of that bank on Offers.</p>",
+         form("tags", "".join(box("tag", t, t not in p["tags_off"], e(h)) for t, (h, _) in OFFER_TAGS.items())),
+         "".join(f"<div>{remove('del_tag', t, e(h) + ' <span class=muted>cards named “' + e(w) + '”</span>')}</div>" for t, h, w in p["my_tags"]),
+         '<details><summary>＋ Add a bank’s list</summary><form method="post" action="/settings"><input type="hidden" name="section" value="add_tag">'
+         '<label>Doctor of Credit tag or its address <input name="tag" required maxlength="120" placeholder="citi-merchant-offers"></label>'
+         '<label>For cards whose name has <input name="word" required maxlength="30" placeholder="citi"></label>'
+         '<p class="muted">Open the bank’s tag on doctorofcredit.com and copy the address (…/tag/<b>name</b>/).</p>'
+         '<button>Add list</button></form></details>',
+         "<h2>Other lookups</h2>",
+         form("lookups", box("roundup", "1", p["roundup"], "Quarterly 5% categories: read Doctor of Credit’s roundup for your "
+                             "rotating cards (uses the AI)")
+              + box("places", "1", p["places"], "OpenStreetMap: 📍 Where am I, and a store’s type from the map")
+              + box("wikidata", "1", p["wikidata"], "Wikidata: a store’s type when the map doesn’t know it")
+              + box("ai", "1", p["ai"], f"AI: reads pages and posts for you <span class=muted>({e(ai_where)})</span>")
+              + '<p class="muted">Off means nothing is sent there; you type the store’s type or the offer yourself.</p>'),
+         "<h2>Reminders</h2>",
+         form("reminders", '<label>Send them at <select name="hour">' + "".join(
+             f'<option value="{h}"{" selected" if h == p["remind_hour"] else ""}>{h}:00</option>' for h in range(24)) + "</select></label>"
+              + "".join(box("remind", k, k not in p["remind_off"], e(v)) for k, v in REMINDERS.items())
+              + '<p class="muted">On this device: Cards → Notifications.</p>'),
+         "<h2>Which card screen</h2><p class=muted>Tiles on the first screen (the rest stay as chips under them).</p>",
+         f"<details><summary>Choose tiles ({len([c for c in tiles if c not in p['tiles_off']])} of {len(tiles)} shown)</summary>",
+         form("tiles", "".join(f'<input type="hidden" name="listed" value="{e(c)}">' + box("tile", c, c not in p["tiles_off"], icon(c) + e(c))
+                               for c in tiles) or "<p class=muted>No card has a special rate yet.</p>"), "</details>",
+         "<h2>Offers screen</h2>",
+         form("offers", f'<label>“Ending soon” means within <input name="soon_days" type="number" min="1" max="60" value="{p["soon_days"]}"'
+              ' inputmode="numeric" class="short"> days</label>'
+              f'<label>Show posts from the last <input name="post_months" type="number" min="1" max="24" value="{p["post_months"]}"'
+              ' inputmode="numeric" class="short"> months</label>'),
+         "<h2>Card nicknames</h2><p class=muted>Shown on Which card and Offers instead of the full name. Empty = the card’s name.</p>",
+         f"<details><summary>Nicknames ({len(p['nicks'])} set)</summary>",
+         form("nicks", "".join(f'<label>{e(n)} <input name="nick_{i}" maxlength="30" value="{e(p["nicks"].get(str(i), ""))}"></label>'
+                               for i, n in cards) or "<p class=muted>No cards yet.</p>"), "</details>",
+         "<h2>Backup</h2><p class=muted>Your own cards (with rates), stores, loyalty cards, offers and these settings, as one file.</p>",
+         '<p><a href="/settings/backup.json" download role="button" class="quiet">Download backup</a></p>'
+         '<label>Restore from a backup file <input type="file" id="restore-file" accept=".json,application/json"></label>'
+         '<p class="muted">Adds what’s missing (by card, store and offer name); nothing here is changed or deleted. Settings are replaced.</p>'
+         '<button type="button" id="restore-go" class="quiet">Restore</button><p id="restore-note" role="status"></p>' + RESTORE_JS]
+    return "".join(b)
+
+
+RESTORE_JS = """<script>
+document.getElementById("restore-go").onclick = async () => {
+  const f = document.getElementById("restore-file").files[0], out = document.getElementById("restore-note");
+  if (!f) return out.textContent = "Pick a backup file first.";
+  out.textContent = "Restoring…";
+  try {
+    const r = await fetch("/settings/restore", {method: "POST", headers: {"Content-Type": "application/json"}, body: await f.text()});
+    out.textContent = await r.text();
+  } catch (_) { out.textContent = "Couldn't reach the app."; }
+};
+</script>"""
+
+TAG = re.compile(r"(?:https?://(?:www\.)?doctorofcredit\.com/tag/)?([a-z0-9-]{2,60})/?(?:feed/?)?")
+
+
+def save_settings(con, me, f, multi):
+    """POST /settings: one section of the Settings form -> saved; ValueError with what to fix."""
+    p, s, on = prefs(con, me), f.get("section"), lambda k: multi.get(k, [])
+    if s == "blogs":
+        set_pref(con, me, "blogs_off", [n for n in SOURCES if n not in on("blog")])
+    elif s == "add_blog":
+        name, url = " ".join(f.get("name", "").split())[:40], f.get("url", "")
+        u = urllib.parse.urlsplit(url)
+        if not name or u.scheme != "https" or not u.hostname:
+            raise ValueError("give the blog a name and its https:// address")
+        if name in SOURCES or name in dict(p["my_blogs"]):
+            raise ValueError(f"you already have a blog named {name}")
+        if len(p["my_blogs"]) >= 10:
+            raise ValueError("up to 10 blogs of your own")
+        base = f"https://{u.netloc}{u.path.rstrip('/')}/"
+        if feed(base + "?" + urllib.parse.urlencode({"s": "offer", "feed": "rss2"}), checked=True) is None:
+            raise ValueError(f"couldn't search {u.hostname} (it works with WordPress blogs)")
+        set_pref(con, me, "my_blogs", p["my_blogs"] + [[name, base]])
+    elif s == "del_blog":
+        set_pref(con, me, "my_blogs", [b for b in p["my_blogs"] if b[0] != f.get("name")])
+    elif s == "tags":
+        set_pref(con, me, "tags_off", [t for t in OFFER_TAGS if t not in on("tag")])
+    elif s == "add_tag":
+        m, word = TAG.fullmatch(f.get("tag", "").strip().lower()), " ".join(f.get("word", "").lower().split())[:30]
+        if not m or not word:
+            raise ValueError("give the tag (like citi-merchant-offers) and a word from the bank's card names")
+        if m[1] in offer_tags(p) or m[1] in OFFER_TAGS:
+            raise ValueError("that list is already there (tick it above if it's off)")
+        if not feed(f"{DOC}tag/{m[1]}/feed/"):
+            raise ValueError(f"Doctor of Credit has no posts tagged {m[1]}")
+        set_pref(con, me, "my_tags", p["my_tags"] + [[m[1], m[1].replace("-", " ").title(), word]])
+    elif s == "del_tag":
+        set_pref(con, me, "my_tags", [t for t in p["my_tags"] if t[0] != f.get("name")])
+    elif s == "lookups":
+        for k in ("roundup", "places", "wikidata", "ai"):
+            set_pref(con, me, k, k in multi)
+    elif s == "reminders":
+        set_pref(con, me, "remind_hour", int(number(f.get("hour", ""), "hour", 0, 23)))
+        set_pref(con, me, "remind_off", [k for k in REMINDERS if k not in on("remind")])
+    elif s == "tiles":
+        listed = set(on("listed"))
+        set_pref(con, me, "tiles_off", sorted((set(p["tiles_off"]) - listed) | (listed - set(on("tile")))))
+    elif s == "offers":
+        set_pref(con, me, "soon_days", int(number(f.get("soon_days", ""), "“ending soon” days", 1, 60)))
+        set_pref(con, me, "post_months", int(number(f.get("post_months", ""), "months of posts", 1, 24)))
+    elif s == "nicks":
+        ids = [i for (i,) in con.execute(f"select id from cards c where {VISIBLE}", {"me": me})]
+        set_pref(con, me, "nicks", {str(i): " ".join(f.get(f"nick_{i}", "").split())[:30] for i in ids if f.get(f"nick_{i}", "").strip()})
+    else:
+        raise ValueError("unknown settings form")
+
+
+def backup(con, me):
+    """GET /settings/backup.json: everything :me owns (not what others share with them), restore()'s input."""
+    names = dict(con.execute(f"select id, name from cards c where {VISIBLE}", {"me": me}).fetchall())
+    p = prefs(con, me)
+    p["nicks"] = {names[int(i)]: n for i, n in p["nicks"].items() if int(i) in names}  # by name: ids differ in another database
+    return {"card_picker_backup": 1, "made": date.today().isoformat(), "login": me,
+            "cards": [card_json(con, i) for (i,) in con.execute("select id from cards where owner = ? order by name", (me,))],
+            "stores": [{"name": n, "category": c, "loyalty": [{"holder": h, "number": num, "format": fm} for h, num, fm in con.execute(
+                "select holder, number, format from loyalty where store_id = ? order by id", (sid,))]}
+                for sid, n, c in con.execute("select id, name, category from stores where owner = ? order by name", (me,)).fetchall()],
+            "offers": [dict(zip(("card", "store", "merchant", "deal", "ends", "spend", "back", "back_pct", "cap", "added"), r))
+                       for r in con.execute("""select c.name, s.name, o.merchant, o.deal, o.ends, o.spend, o.back, o.back_pct, o.cap, o.added
+                from offers o left join cards c on c.id = o.card_id left join stores s on s.id = o.store_id
+                where c.owner = :me or s.owner = :me order by o.id""", {"me": me})],
+            "settings": p}
+
+
+def restore(con, me, data):
+    """A backup() file -> adds to :me what isn't there yet (cards by name, stores by name, loyalty cards by number,
+    offers by card/store and deal); changes and deletes nothing. Settings are replaced, each value checked.
+    Returns a summary line; ValueError if the file isn't a backup."""
+    if not isinstance(data, dict) or data.get("card_picker_backup") != 1:
+        raise ValueError("That isn't a card picker backup file.")
+    n = dict.fromkeys(("cards", "stores", "loyalty cards", "offers"), 0)
+    text = lambda v, k: " ".join(str(v or "").split())[:k]
+    opt = lambda v, label, hi: None if v in (None, "") else number(str(v), label, 0, hi)
+    day = lambda v: iso(str(v)) if v else None
+    for c in data.get("cards") or []:
+        name = text(c.get("name"), 100)
+        if not name or con.execute("select 1 from cards where owner = ? and name = ?", (me, name)).fetchone():
+            continue
+        rules = [(text(r.get("category"), 80).lower(), number(str(r.get("rate")), "rate", 0, 100), day(r.get("starts")),
+                  day(r.get("ends")), text(r.get("notes"), 200), text(r.get("quote"), 500)) for r in c.get("categories") or []]
+        cid = con.execute("""insert into cards(owner, name, base_rate, point_value, doc_tag, rotating, source_url, base_quote)
+            values (?,?,?,?,?,?,?,?)""", (me, name, number(str(c.get("base_rate", 1)), "base rate", 0, 100),
+                                          number(str(c.get("point_value", 0.01)), "point value", 0, 1), text(c.get("doc_tag"), 80),
+                                          int(bool(c.get("rotating"))), text(c.get("source_url"), 500), text(c.get("base_quote"), 500))).lastrowid
+        con.executemany("insert into rules(card_id, category, rate, starts, ends, notes, quote) values (?,?,?,?,?,?,?)",
+                        [(cid, *r) for r in rules if r[0]])
+        log_change(con, cid, name, "created", me, "backup", text(c.get("source_url"), 500), [f"{len(rules)} rates from a backup"])
+        n["cards"] += 1
+    for st in data.get("stores") or []:
+        name = text(st.get("name"), 80)
+        if not name:
+            continue
+        row = con.execute("select id from stores where owner = ? and lower(name) = lower(?)", (me, name)).fetchone()
+        sid = row[0] if row else con.execute("insert into stores(owner, name, category) values (?,?,?)",
+                                             (me, name, text(st.get("category"), 80).lower())).lastrowid
+        n["stores"] += not row
+        for l in st.get("loyalty") or []:
+            fmt = l.get("format") if l.get("format") in BARCODES else "code_128"
+            num = loyalty_number(fmt, text(l.get("number"), 80))
+            if not con.execute("select 1 from loyalty where store_id = ? and number = ?", (sid, num)).fetchone():
+                con.execute("insert into loyalty(store_id, holder, number, format) values (?,?,?,?)", (sid, text(l.get("holder"), 80), num, fmt))
+                n["loyalty cards"] += 1
+    for o in data.get("offers") or []:
+        cid = con.execute("select id from cards where owner = ? and name = ?", (me, text(o.get("card"), 100))).fetchone() if o.get("card") else None
+        sid = con.execute("select id from stores where owner = ? and name = ?", (me, text(o.get("store"), 80))).fetchone() if o.get("store") else None
+        merchant, deal = text(o.get("merchant"), 80), text(o.get("deal"), 160)
+        if not deal or not (cid or sid) or con.execute("select 1 from offers where card_id is ? and store_id is ? and merchant = ? and deal = ?",
+                                                        (cid and cid[0], sid and sid[0], merchant, deal)).fetchone():
+            continue
+        con.execute("""insert into offers(card_id, store_id, merchant, deal, ends, spend, back, back_pct, cap, added)
+            values (?,?,?,?,?,?,?,?,?,?)""", (cid and cid[0], sid and sid[0], merchant, deal, day(o.get("ends")),
+                                              opt(o.get("spend"), "spend", 1e6), opt(o.get("back"), "back", 1e6), int(bool(o.get("back_pct"))),
+                                              opt(o.get("cap"), "cap", 1e6), day(o.get("added")) or date.today().isoformat()))
+        n["offers"] += 1
+    got = data.get("settings")
+    if isinstance(got, dict):
+        names = {nm: i for i, nm in con.execute(f"select id, name from cards c where {VISIBLE}", {"me": me})}
+        for k, d in DEFAULTS.items():
+            v = got.get(k, d)
+            try:
+                if type(v) is not type(d):
+                    continue
+                if k == "nicks":
+                    v = {str(names[c]): text(x, 30) for c, x in v.items() if c in names and text(x, 30)}
+                elif k == "my_blogs":
+                    v = [[text(a, 40), u] for a, u in v[:10] if text(a, 40) and re.fullmatch(r"https://[\w.-]+(?::\d+)?/[\w./~-]*", u)]
+                elif k == "my_tags":
+                    v = [[t, t.replace("-", " ").title(), text(w, 30)] for t, _, w in v[:20] if TAG.fullmatch(t) and text(w, 30)]
+                elif isinstance(d, list):
+                    v = [text(x, 80) for x in v][:200]
+                elif k in ("remind_hour", "soon_days", "post_months"):
+                    v = int(number(str(v), k, *{"remind_hour": (0, 23), "soon_days": (1, 60), "post_months": (1, 24)}[k]))
+                set_pref(con, me, k, v)
+            except (ValueError, TypeError, AttributeError):  # one odd value keeps its old setting
+                continue
+    return "Restored: " + ", ".join(f"{v} {k}" for k, v in n.items()) + ", and your settings."
 
 
 def stores_page(con, me, sid, pre):
@@ -2577,7 +2892,20 @@ class Handler(BaseHTTPRequestHandler):
                 if qs.get("part"):
                     return self.send(results(con, me, q, at, self.site(), mine, a), fragment=True)
                 self.send(home(con, me, q, at, self.site(), mine, a))
+            elif url.path == "/settings":
+                self.send(settings_page(con, me, "Saved." if qs.get("saved") else ""))
+            elif url.path == "/settings/backup.json":
+                data = json.dumps(backup(con, me), indent=1, ensure_ascii=False).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Disposition", f'attachment; filename="card-picker-backup-{date.today().isoformat()}.json"')
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(data)
             elif url.path == "/near":
+                if not prefs(con, me)["places"]:
+                    return self.send("<p>Place lookups are off in Settings.</p>", fragment=True)
                 try:
                     lat, lon = number(qs["lat"][0], "lat", -90, 90), number(qs["lon"][0], "lon", -180, 180)
                 except (KeyError, ValueError):
@@ -2597,13 +2925,15 @@ class Handler(BaseHTTPRequestHandler):
             elif url.path == "/posts":  # blog posts for a card or store, or one of Doctor of Credit's bank-offer tags
                 term, tag = qs.get("q", [""])[0][:80].strip(), qs.get("tag", [""])[0]
                 offer = {k: qs[k][0][:80] for k in ("card", "merchant") if qs.get(k)}
-                if tag in OFFER_TAGS:
+                p = prefs(con, me)
+                months, tags = p["post_months"], offer_tags(p)
+                if tag in tags:
                     got = feed(f"{DOC}tag/{tag}/feed/")
-                    title, silent, hidden = OFFER_TAGS[tag][0], [], 0
+                    title, silent, hidden = tags[tag][0], [], 0
                     found = None if got is None else [(t, l, d, "Doctor of Credit") for t, l, _, d in got
                                                       if not NOT_DEAL.search(t) and not title_ended(t, d, date.today().isoformat())]
                 elif term:
-                    (got, silent), floor = posts(term, 40), (date.today() - timedelta(days=120)).isoformat()
+                    (got, silent), floor = posts(term, 40, blog_sources(p)), (date.today() - timedelta(days=30 * months)).isoformat()
                     found = [x for x in deal_posts(got, term, bool(offer.get("card")))
                              if x[2] >= floor and not title_ended(x[0], x[2], date.today().isoformat())][:8]
                     title, hidden = "Deals at or for " + term, len(got) - len(found)
@@ -2612,7 +2942,8 @@ class Handler(BaseHTTPRequestHandler):
                 body = post_list(found, offer=offer) + (
                     f'<p class="muted">No answer from: {e(", ".join(silent))}.</p>' if silent and found is not None else "") + (
                     f'<p class="muted">{hidden} other post(s) hidden: discussions, roundups, reviews, ended deals'
-                    f'{", sign-up bonuses" if offer.get("card") else ""}, or older than 4 months.</p>' if hidden else "")
+                    f'{", sign-up bonuses" if offer.get("card") else ""}, or older than {months} months.</p>' if hidden else "") + (
+                    '<p class="muted">Every blog is off in Settings.</p>' if not tag and not blog_sources(p) else "")
                 self.send(body if qs.get("part") else f"<h1>{e(title)}</h1>{body}", fragment=bool(qs.get("part")))
             elif url.path == "/read":  # a blog post's text on our page, to select an offer in
                 offer = {k: qs[k][0][:80] for k in ("card", "merchant") if qs.get(k)}
@@ -2645,12 +2976,21 @@ class Handler(BaseHTTPRequestHandler):
         if origin and urllib.parse.urlsplit(origin).netloc != self.headers.get("Host"):
             return self.send("<p>Blocked: form came from another site.</p>", 403)
         size = int(self.headers.get("Content-Length") or 0)
-        if size > 20000:
+        if size > (5_000_000 if self.path == "/settings/restore" else 20000):  # a backup file is bigger than any form
             return self.send("<p>Too much data.</p>", 413)
         raw = self.rfile.read(size).decode()
         me = self.me = self.user()
         if not me:
             return self.login_needed()
+        with db() as con:
+            AI.on = prefs(con, me)["ai"]  # llm_json refuses while this request runs if it's off
+        if self.path == "/settings/restore":
+            try:
+                data = json.loads(raw)
+                with db() as con:
+                    return self.send(restore(con, me, data), fragment=True)
+            except ValueError as ex:  # also bad JSON; nothing was added (one transaction)
+                return self.send(f"Restore failed: {ex}", 400, fragment=True)
         if self.path == "/push/subscribe":
             try:
                 sub = json.loads(raw)
@@ -2671,6 +3011,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(cards_page(con, me, "", f"Test sent to {n} device(s)." if n else
                                             "No device got it. Tap 'Turn on for this device' first."))
         f = {k: v[0].strip() for k, v in urllib.parse.parse_qs(raw).items()}
+        if self.path == "/settings":
+            with db() as con:
+                try:
+                    save_settings(con, me, f, urllib.parse.parse_qs(raw))
+                except ValueError as ex:
+                    return self.send(settings_page(con, me), 400, err=f"Not saved: {ex}")
+            s = f.get("section", "")
+            return self.redirect(f"/settings?saved=1#{ {'add_blog': 'blogs', 'del_blog': 'blogs', 'add_tag': 'tags', 'del_tag': 'tags'}.get(s, s)}")
         if self.path == "/cards/import":  # a new card from a page address, or (with id) a saved card's page read again
             with db() as con:
                 cats = all_categories(con, me)
@@ -2802,7 +3150,7 @@ class Handler(BaseHTTPRequestHandler):
                     if dup:
                         raise ValueError(f"You already have {dup[0]}. Open it to add another loyalty card.")
                     if not cat:  # blank = guess it now, as the answer would; '' when nothing knows it
-                        cat = store_category(con, name.lower(), self.site())[0] or ""
+                        cat = store_category(con, name.lower(), self.site(), prefs(con, me))[0] or ""
                     if f.get("id"):
                         sid = int(f["id"])
                         con.execute("update stores set name = ?, category = ? where id = ?", (name, cat, sid))
@@ -3529,6 +3877,53 @@ def access_test():
     with db() as con:
         assert con.execute("select facts from cards where name = 'Fee card'").fetchone() == ("Annual fee $95",)
     assert call("alex", "/cards") == 200
+    # Settings: each login's own, checked, and used by the screens, the AI switch and the reminder jobs
+    assert call("alex", "/settings") == 200 and call("alex", "/settings", section="lookups", roundup="1") == 303
+    with db() as con:
+        assert [prefs(con, "alex")[k] for k in ("roundup", "places", "wikidata", "ai")] == [True, False, False, False]
+        assert prefs(con, "friend")["ai"] is True
+    assert "AI is off in Settings" in page("alex", "/offers/fill", text=sel)[1]
+    assert "off in Settings" in page("alex", "/near?lat=1&lon=1")[1] and '<p hidden><button type="button" id="near"' in page("alex", "/")[1]
+    assert call("alex", "/settings", section="reminders", hour="25") == 400
+    assert call("alex", "/settings", section="reminders", hour="7", remind="news") == 303
+    with db() as con:
+        assert prefs(con, "alex")["remind_off"] == [k for k in REMINDERS if k != "news"]
+        due = due_users(con, datetime(2026, 11, 20, 8), {})
+        assert "alex" in due and "friend" not in due and not due_users(con, datetime(2026, 11, 20, 8), {"alex": "2026-11-20"}).get("alex")
+        assert wanted(due, ["alex", "friend"], "news") == ["alex"] and wanted(due, ["alex"], "stale") == []
+    assert call("alex", "/settings", section="blogs", blog="Doctor of Credit") == 303
+    assert call("alex", "/settings", section="add_blog", name="Mine", url="https://127.0.0.1/") == 400  # not a public site
+    assert call("alex", "/settings", section="tags") == 303 and call("alex", "/settings", section="nope") == 400
+    with db() as con:
+        assert blog_sources(prefs(con, "alex")) == {"Doctor of Credit": DOC} and offer_tags(prefs(con, "alex")) == {}
+        assert len(blog_sources(prefs(con, "friend"))) == len(SOURCES)
+    assert TAG.fullmatch("https://www.doctorofcredit.com/tag/citi-merchant-offers/")[1] == "citi-merchant-offers" and not TAG.fullmatch("../x")
+    assert call("alex", "/settings", section="tiles", listed="dining") == 303  # listed and not ticked: hidden
+    assert json.loads(page("alex", "/data.json")[1])["tiles_off"] == ["dining"]
+    assert call("alex", "/settings", section="offers", soon_days="3", post_months="2") == 303
+    assert "from the last 2 months" in page("alex", "/offers")[1]
+    with db() as con:
+        vx = con.execute("select id from cards where owner = 'alex' and name like '%Venture X'").fetchone()[0]
+    assert call("alex", "/settings", section="nicks", **{f"nick_{vx}": "  VX  "}) == 303
+    with db() as con:
+        assert (vx, "VX") in [r[:2] for r in card_rows(con, "alex")[0]] and (vx, "VX") not in [r[:2] for r in card_rows(con, "friend")[0]]
+    saved = json.loads(page("alex", "/settings/backup.json")[1])
+    assert saved["settings"]["nicks"] == {"Capital One Venture X": "VX"} and saved["cards"] and saved["login"] == "alex"
+
+    def restore_as(user, body):
+        c = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=10)
+        c.request("POST", "/settings/restore", body, {"X-Forwarded-User": user, "Content-Type": "application/json"})
+        r = c.getresponse()
+        got = r.status, r.read().decode()
+        c.close()
+        return got
+    assert restore_as("newbie", "{}")[0] == 400 and restore_as("newbie", "not json")[0] == 400
+    got = restore_as("newbie", json.dumps(saved))
+    assert got[0] == 200 and got[1].startswith(f"Restored: {len(saved['cards'])} cards, {len(saved['stores'])} stores"), got
+    assert restore_as("newbie", json.dumps(saved))[1].startswith("Restored: 0 cards, 0 stores, 0 loyalty cards, 0 offers"), "added twice"
+    again = json.loads(page("newbie", "/settings/backup.json")[1])
+    assert [c["name"] for c in again["cards"]] == [c["name"] for c in saved["cards"]] and len(again["offers"]) == len(saved["offers"])
+    assert again["settings"] == {**saved["settings"]} and again["stores"] == saved["stores"]
     assert call("", "/") == 401
     server.shutdown()
 
