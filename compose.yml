@@ -2,9 +2,8 @@ name: card-picker
 
 services:
   app:
-    build: .
-    image: card-picker:local
-    command: python -u /app/app.py
+    # released image (amd64 + arm64); pin a version with CARD_PICKER_VERSION=v1.0.0 in .env
+    image: ghcr.io/6mat/card-picker:${CARD_PICKER_VERSION:-latest}
     restart: always
     environment:
       TZ: ${TZ:-UTC}   # offers expire at local midnight (set TZ in .env)
@@ -14,7 +13,6 @@ services:
       - path: .env
         required: false
     volumes:
-      - ./app:/app:ro
       - ./data:/data
       - /usr/share/zoneinfo:/usr/share/zoneinfo:ro
     # no ports: only `auth` can reach the app, so the login can't be skipped and the user headers can be trusted

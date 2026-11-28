@@ -7,3 +7,4 @@ __pycache__/
 plan.md
 plan-notes/
 docs/tech-review.md
+compose.override.yml

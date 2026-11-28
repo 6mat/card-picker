@@ -7,10 +7,15 @@ file you need. What each feature does for the person using it is in [README.md](
 - Never delete or reset `data/cards.db`. A new column goes in `SCHEMA` **and** `ADDED`; `upgrade()` adds it in place.
   Back up before any restart that changes the schema ([how](docs/working-notes.md#back-up-restart-check)).
 - Don't print values from `.env` or `auth.env` (names only).
-- `app/` is mounted read-only into the container. An edit goes live on `docker compose restart app`.
+- `app/` is mounted read-only into the container by `compose.override.yml` (laptop only, git-ignored; it also builds
+  the image here). An edit goes live on `docker compose restart app`. Others run the released image (below).
   Run the self-test first ([how](docs/working-notes.md#test)).
 - Git repo since 2026-11-14. One commit per change; work in progress is in `plan.md` (local only, not in git). **Live runs branch `main`** (one-commit fresh start 2026-11-18, the only branch on GitHub; older branches old-main, barcode-b, offline-b, offline-b-barcode-b are local only and must never be pushed; needs `docker compose build app` after a Dockerfile change).
 - The cards in the database are test cards, not a real wallet.
+
+## Release
+Push a tag `vX.Y.Z`: `.github/workflows/release.yml` runs the self-test in the image, then publishes
+`ghcr.io/6mat/card-picker:vX.Y.Z` and `:latest` (amd64 + arm64). `.dockerignore` lets only `app/` in.
 
 ## Files
 | Path | What |
@@ -18,8 +23,9 @@ file you need. What each feature does for the person using it is in [README.md](
 | `app/app.py` | The whole app: 3,941 lines (pages, CSS, JS, SQL, jobs, self-test) |
 | `app/pico.css` | Pico CSS v2.1.1, served locally |
 | `app/barcode-detector.js`, `app/zxing_reader.wasm` | Barcode scanning (drawing: `zxing-cpp` on the server, branch `barcode-b`), served locally (`STATIC`); versions, licences, sha256 in [integrations](docs/integrations.md#local-no-network) |
-| `compose.yml` | `app` (no port) + `auth` (oauth2-proxy, port 8796) |
-| `Dockerfile` | `python:3.12-slim` + `pywebpush==2.5.0` + `zxing-cpp==3.1.1` (barcode-b); no code copied in |
+| `compose.yml` | `app` (released image, no port) + `auth` (oauth2-proxy, port 8796) |
+| `compose.override.yml` | Laptop only, not in git: build here, mount `app/` |
+| `Dockerfile` | `python:3.12-slim` + `pywebpush==2.5.0` + `zxing-cpp==3.1.1` (barcode-b); copies `app/` in |
 | `traefik-cards.yml` | Blocks to paste into the server's Traefik config |
 | `.env`, `auth.env` | LLM settings; oauth2-proxy secrets |
 | `data/` | `cards.db`, dated backups, `vapid_private.pem` (all root-owned) |
