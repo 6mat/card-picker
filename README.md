@@ -242,3 +242,6 @@ Data: `data/cards.db` (SQLite: `cards`, `rules`, `offers`, `proposals`, `roundup
 A new table in `SCHEMA` is created on the next start; a new column is added in place by `upgrade()` (list it there,
 with a default). Nothing is deleted. Copy the database aside before a change:
 `docker compose exec app python -c "import sqlite3; sqlite3.connect('/data/cards.db').backup(sqlite3.connect('/data/cards.db.bak'))"`.
+
+## Licence
+MIT, see [LICENSE](LICENSE). Bundled Pico CSS, barcode-detector and zxing-cpp keep their own licences (listed there).
