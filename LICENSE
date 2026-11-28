@@ -19,7 +19,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
-Bundled files keep their own licences: app/pico.css (MIT, notice in the file),
-app/barcode-detector.js and app/zxing_reader.wasm (app/barcode-detector.LICENSE.txt,
-and app/zxing-cpp.LICENSE.txt for zxing-cpp, Apache-2.0).
