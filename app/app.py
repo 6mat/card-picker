@@ -1497,6 +1497,8 @@ input.short{width:5.5rem;display:inline-block;margin:0 .3rem} #chips{margin-bott
 .tag.old{text-decoration:line-through;color:var(--soft)}
 .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(17rem,100%),1fr));gap:1rem;margin-bottom:1rem}
 .card{display:flex;flex-direction:column;margin:0;padding:0;border-radius:.9rem;overflow:hidden}
+.cols{display:grid;gap:0 2.5rem} .narrow{max-width:46rem}
+@media (min-width:62rem){.cols{grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:start} .cols>div>:first-child{margin-top:0}}
 .rows{display:grid;gap:.5rem;margin-bottom:1rem} .row{display:block;padding:.8rem 1rem;border:1px solid var(--pico-muted-border-color);
 border-radius:.6rem;text-decoration:none} .row::after{content:" ›";float:inline-end}
 details.section{border-bottom:1px solid var(--pico-muted-border-color);padding-bottom:.5rem}
@@ -1914,6 +1916,7 @@ def results(con, me, q, at="", site="", mine_only=False, a=""):
                    f'<p>Already used it? <button class="small">Remove offer</button></p></form>')
         forget = (f'<form method="post" action="/stores/forget"><input type="hidden" name="store" value="{e(store)}">'
                   '<button class="quiet small">Forget this pick</button></form>') if how == "picked before" else ""
+        hero_at = len(b)
         b.append(f'''<div class="hero"><div class="where"><span>{icon(key)}{e(f"{shop} · {key}" if shop else key)}{f" ({e(how)})" if how else ""}</span>{forget}</div>
 <div class="face face-{faces[cid]}"><h2 tabindex="-1">Use {e(name)}</h2><p class="big">{fmt(pct)} back{f" <small>on {usd(amount)}</small>" if amount else ""}</p>
 <p>{rate:g}x {"on " + e(key) if matched else "base rate" if skipped or any(x[3] for x in ranked) else "base rate (no card has a special rate for " + e(key) + " right now)"}{f"<br>{e(nt)}" if nt else ""}</p>{note_line(cid, rate, matched, skipped)}{why}{mine_line(ranked, own, fmt)}</div>'''
@@ -1933,6 +1936,7 @@ def results(con, me, q, at="", site="", mine_only=False, a=""):
                     for p, n, r, m, note, c, _, _, sk in ranked[1:]]
             b.append(other_cards(bars))
         b.append(lazy_posts(f"Deals at {shop or key}", q=store, merchant=shop))
+        b[hero_at:] = [cols(b[hero_at], "".join(b[hero_at + 1:]))]  # wide screen: the answer, and beside it the rest
         label = "Wrong category? Pick the right one"
     elif found:  # several saved stores fit what was typed
         b.append('<article class="hero"><h2 tabindex="-1">Which store?</h2><ul>' + "".join(
@@ -1958,6 +1962,11 @@ def results(con, me, q, at="", site="", mine_only=False, a=""):
         f' data-words="{e(chip_words(c))}"{" aria-current=true" if c == key else ""}>{icon(c)}{e(c)}</a>' for c in cats if c not in skip)
     b.append(chip_box(label, chips, bool(key)))
     return "".join(b)
+
+
+def cols(left, right):
+    """Two columns on a wide screen (CSS .cols), one after the other on a phone."""
+    return f'<div class="cols"><div>{left}</div><div>{right}</div></div>'
 
 
 def other_cards(bars):
@@ -2064,6 +2073,7 @@ function offlineAnswer(url, d, mine) {
     };
     const [pct, name, rate, matched, nt, cid, credit, offer, skipped] = ranked[0];
     const o = offer?.[5], ownBest = own.has(cid) ? null : ranked.find(r => own.has(r[5]));
+    const at = b.length;
     b.push(`<div class="hero"><div class="where"><span>${icon(key)}${h(shop ? shop + " · " + key : key)}${how ? ` (${how})` : ""}</span></div>
 <div class="face face-${d.faces[cid]}"><h2 tabindex="-1">Use ${h(name)}</h2><p class="big">${fmt(pct)} back${amount ? ` <small>on ${usd(amount)}</small>` : ""}</p>
 <p>${g(rate)}x ${matched ? "on " + h(key) : skipped || ranked.some(x => x[3]) ? "base rate" : "base rate (no card has a special rate for " + h(key) + " right now)"}${nt ? "<br>" + h(nt) : ""}</p>${noteLine(cid, rate, skipped)}`
@@ -2080,6 +2090,7 @@ function offlineAnswer(url, d, mine) {
       b.push('<h3 class="sub">Other cards</h3>' + ul(bars.slice(0, 3))
         + (bars.length > 3 ? `<details class="rest"><summary>All ${bars.length} other cards</summary>${ul(bars.slice(3))}</details>` : ""));
     }
+    b.splice(at, b.length, `<div class="cols"><div>${b[at]}</div><div>${b.slice(at + 1).join("")}</div></div>`);  // as cols()
     label = "Wrong category? Pick the right one";
   } else if (found.length) {
     b.push('<article class="hero"><h2 tabindex="-1">Which store?</h2><ul>' + found.map(([n]) =>
@@ -2263,10 +2274,12 @@ its login, so add those by hand.</p>
     soon = [o for o in offers if o[4] and o[4] <= week]
     later = [o for o in offers if o not in soon]
     within = "a week" if p["soon_days"] == 7 else str(p["soon_days"]) + " days"
+    left_at = len(b)
     b.append(f"<h2>Ending within {within} ({len(soon)})</h2>" + (offer_items(soon, today) if soon else
              "<p class=muted>Nothing saved ends soon.</p>" if offers else "<p class=muted>No saved offers yet. Add one above, or from a post below.</p>"))
     if later:
         b.append(fold("o-saved", f"Your other saved offers ({len(later)})", "later or no end date", offer_items(later, today)))
+    right_at = len(b)
     b.append("<h2>Out there</h2><p class=muted>Deal posts from the last "
              f"{p['post_months']} months that name your card or store. “Read here” shows one: select the offer and the AI fills the form.</p>")
     if cards:
@@ -2284,6 +2297,7 @@ its login, so add those by hand.</p>
     if p["portals"]:
         b.append(fold("o-portals", "Shopping portal deals", "for buying online",
                       *(lazy_posts(f"{h} (Doctor of Credit)", tag=t) for t, h in PORTAL_TAGS.items())))
+    b[left_at:] = [cols("".join(b[left_at:right_at]), "".join(b[right_at:]))]  # wide screen: yours | out there
     return "".join(b)
 
 
@@ -2309,7 +2323,7 @@ def settings_page(con, me, note=""):
     n_stores = con.execute(f"select count(*) from stores s where {STORE_VISIBLE}", {"me": me}).fetchone()[0]
     look = len(needs_look(con, me, iso_today))
     row = lambda href, title, hint: (f'<a class="row" href="{href}"><b>{title}</b> <span class=muted>{hint}</span></a>')
-    b = ["<h1>Settings</h1>", f'<p class="ok" role="status">{e(note)}</p>' if note else "",
+    b = ['<div class="narrow"><h1>Settings</h1>', f'<p class="ok" role="status">{e(note)}</p>' if note else "",
          '<nav class="rows" aria-label="Set up">',
          row("/cards", "💳 Your cards", f"{len(cards)} · add, edit, share{f' · <b>{look} need a look</b>' if look else ''}"),
          row("/stores", "🏪 Stores and loyalty cards", f"{n_stores} · categories and barcodes"), "</nav>",
@@ -2366,7 +2380,7 @@ def settings_page(con, me, note=""):
               '<label>Restore from a backup file <input type="file" id="restore-file" accept=".json,application/json"></label>'
               '<p class="muted">Adds what’s missing (by card, store and offer name); nothing here is changed or deleted. Settings are replaced.</p>'
               '<button type="button" id="restore-go" class="quiet">Restore</button><p id="restore-note" role="status"></p>' + RESTORE_JS),
-         '<p class="muted">Only for you: other logins keep their own settings.</p>']
+         '<p class="muted">Only for you: other logins keep their own settings.</p></div>']
     return "".join(b)
 
 

@@ -245,11 +245,11 @@ Needs Docker, an OpenID Connect login (Authentik steps above) and a reverse prox
 ```bash
 git clone https://github.com/6mat/card-picker && cd card-picker
 # .env: CARDS_HOST, AUTH_HOST, TZ (and the optional LLM_ settings); auth.env: the oauth2-proxy client ID/secret
-docker compose up -d        # pulls ghcr.io/6mat/card-picker:latest; pin one with CARD_PICKER_VERSION=v1.0.0 in .env
+docker compose up -d        # pulls ghcr.io/6mat/card-picker:latest; pin one with CARD_PICKER_VERSION=v0.2.0 in .env
 ```
 Update: `docker compose pull && docker compose up -d`. Your data stays in `data/`.
 To change the code, add a `compose.override.yml` that builds here and mounts `./app:/app:ro` (see `CLAUDE.md`).
-Release a version: push a tag `vX.Y.Z`; GitHub Actions tests it and publishes the image.
+Release a version: push a tag `vX.Y.Z`; GitHub Actions tests it and publishes the image. Pre-release: versions stay 0.x until it is ready.
 
 ## Commands (run in this folder)
 ```bash

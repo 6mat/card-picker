@@ -1,4 +1,4 @@
-# Release: push a tag vX.Y.Z (git tag v1.0.0 && git push origin v1.0.0). The self-test runs in the built image;
+# Release: push a tag vX.Y.Z (git tag v0.3.0 && git push origin v0.3.0). The self-test runs in the built image;
 # only if it passes is the image built for amd64 + arm64 (Raspberry Pi) and published to GitHub Container
 # Registry as ghcr.io/<owner>/card-picker:vX.Y.Z and :latest.
 name: Release image

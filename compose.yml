@@ -2,7 +2,7 @@ name: card-picker
 
 services:
   app:
-    # released image (amd64 + arm64); pin a version with CARD_PICKER_VERSION=v1.0.0 in .env
+    # released image (amd64 + arm64); pin a version with CARD_PICKER_VERSION=v0.2.0 in .env
     image: ghcr.io/6mat/card-picker:${CARD_PICKER_VERSION:-latest}
     restart: always
     environment:

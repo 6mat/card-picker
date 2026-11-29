@@ -75,7 +75,7 @@ checked_url, heading`, optional `id, news, facts, error`. A rule is `(cat, rate,
 
 ## Pages
 - `PAGE` (shell, `.format`-ed), `CSS`, `PAGE_JS` (lazy panels: `details.lazy[data-src]` load once when opened),
-  `tabs` (3 tabs; `TAB_PATHS` puts Cards and Stores under Settings), `fold` (one-level section that keeps its open state), `other_cards`, `chip_box`, `BACK`, `face`, `icon`, `SW_JS`, `PUSH_UI`, `MANIFEST`, `icon_png`.
+  `tabs` (3 tabs; `TAB_PATHS` puts Cards and Stores under Settings), `fold` (one-level section that keeps its open state), `cols` (two columns on a wide screen), `other_cards`, `chip_box`, `BACK`, `face`, `icon`, `SW_JS`, `PUSH_UI`, `MANIFEST`, `icon_png`.
 - Which card: `home` → `results` (also sent alone with `?part=1`), `FIND_JS`, `near_list`. F5: `results(..., mine_only)`
   (from cookie `mine=1`, read in `Handler`) ranks only your cards; "Count shared cards" box `#shared` shows when a card is
   shared with you (`FIND_JS` sets the cookie and re-shows the answer); `mine_line(ranked, own_ids, fmt)` = "Your own best" under a shared winner.
