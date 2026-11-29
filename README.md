@@ -4,16 +4,20 @@ Type a store or category, tap a category chip, or tap **📍 Where am I?**: the 
 "Use …" box (drawn like the card) with its % back and any saved offer there, the other cards below as bars. Chips and
 searches swap the answer in place (no page reload; Back works). Offers disappear after their end date.
 
-Four screens, on a bar at the bottom of a phone (top on a wide screen):
-- `/` **Which card** — search, Where am I?, the answer, "Deals and news about <store>"; with nothing typed, your best
-  card for every category.
-- `/stores` **Stores** — the shops you use: name and category; share one like a card (only the owner edits or deletes it).
+Three tabs, on a bar at the bottom of a phone (top on a wide screen): **Which card** and **Offers** for every day,
+**Settings** for setting up (Cards and Stores open from there, with "← Settings" to go back). Long lists are one-level
+folds that show what is inside ("Card offers 26 cards"); a fold stays as you left it on that phone (localStorage).
+- `/` **Which card** — search, Where am I?, the answer (the best card, offers that apply, loyalty card, "Buying online?
+  Shopping portal rates ↗"), then the next 3 cards with the rest folded, and the category chips folded under "Wrong
+  category?"; with nothing typed, your best card for every category.
+- `/stores` **Stores** (from Settings) — the shops you use: name and category; share one like a card (only the owner edits or deletes it).
   On Which card, part of a saved store's name finds it ("saf" → Safeway; the box prints the store it matched), and a
   store you haven't saved offers "＋ Save … as a store". **Loyalty cards**: on a store's page, ＋ Add loyalty card
   (📷 Scan it with the camera, 🖼 From a screenshot of the store's app or Wallet, or type the number and pick the barcode type; EAN-13/UPC-A/EAN-8 check digits are checked).
   The answer for that store shows **Show loyalty card: <whose>**: a white full-screen barcode with the number under it,
   the screen kept awake where the phone allows (Wake Lock), **Done** to close. Only the store's owner adds or deletes them.
-- `/offers` **Offers** — your saved offers, Add an offer, and **Found on the web** (see below). One form for every offer:
+- `/offers` **Offers** — Add an offer, what you saved that ends soon, your other saved offers (folded), and **Out there**:
+  Card offers, Store deals and Shopping portal deals, each folded (see below). One form for every offer:
   a card at a store, a store's own deal (Card = "No card"; a store you don't have yet is made for you), or a card at any
   store (Store empty: listed and pushed before it ends, but never counted in an answer, since such deals usually need
   several purchases). **From a link** opens any public page under Read here. Saved offers are split into "Ending within a
@@ -208,6 +212,8 @@ notifications on again. The sender contact given to push services is
 Mozilla's for Firefox), encrypted end to end.
 
 ## Settings (⚙ tab, each login's own)
+- **Your cards** (`/cards`: each card folds to its best 3 rates; ＋ Add a card at the top) and **Stores and loyalty cards**
+  (`/stores`), then one fold per section below. Turning on notifications for a phone is under **Reminders**.
 - **Blogs searched for deals**: turn the built-in ones on or off, add your own (WordPress blogs: the app tries the blog's
   search before saving it; public https sites only).
 - **Bank offer lists**: Doctor of Credit's Amex / Chase / Capital One offer tags on or off, or add another tag for cards

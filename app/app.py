@@ -1497,7 +1497,11 @@ input.short{width:5.5rem;display:inline-block;margin:0 .3rem} #chips{margin-bott
 .tag.old{text-decoration:line-through;color:var(--soft)}
 .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(17rem,100%),1fr));gap:1rem;margin-bottom:1rem}
 .card{display:flex;flex-direction:column;margin:0;padding:0;border-radius:.9rem;overflow:hidden}
-.card .face{border-radius:0;box-shadow:none} .card>:not(.face){margin:.6rem 1rem 0} .card>.actions{margin:auto 1rem .9rem;padding-top:.7rem}
+.rows{display:grid;gap:.5rem;margin-bottom:1rem} .row{display:block;padding:.8rem 1rem;border:1px solid var(--pico-muted-border-color);
+border-radius:.6rem;text-decoration:none} .row::after{content:" ›";float:inline-end}
+details.section{border-bottom:1px solid var(--pico-muted-border-color);padding-bottom:.5rem}
+.card .face{border-radius:0;box-shadow:none} .card details{margin:0} .card summary.face{display:block;cursor:pointer}
+.card summary.face::after{filter:brightness(0) invert(1)} .card .body>*{margin:.6rem 1rem 0} .card .body>.actions{margin:.6rem 1rem .9rem}
 .actions{display:flex;flex-wrap:wrap;gap:.8rem;align-items:center;margin:0 0 1rem} .actions *{margin:0}
 .badge{display:inline-block;padding:.15rem .6rem;border-radius:1rem;background:#8882;font-size:.85rem}
 .badge.ok{background:#0a03} .badge.warn{background:#fc04}
@@ -1527,6 +1531,10 @@ dialog.loyalty p{color:#000;margin:0} .loyalty .code{width:100%;padding:1.5rem;b
 """ + "".join(f".face-{k}{{--a:{a};--b:{b}}}" for k, (_, a, b) in FACES.items())
 
 PAGE_JS = """<script>
+// a fold with class "keep" stays as you left it on this phone; one an address (#id) points into opens
+document.querySelectorAll("details.keep[id]").forEach(d => { try { const v = localStorage.getItem("open:" + d.id); if (v) d.open = v == "1"; } catch {} });
+addEventListener("toggle", ev => { const d = ev.target; if (d.matches?.("details.keep[id]")) try { localStorage.setItem("open:" + d.id, d.open ? "1" : "0"); } catch {} }, true);
+if (location.hash) document.getElementById(decodeURIComponent(location.hash.slice(1)))?.closest("details")?.setAttribute("open", "");
 // a pressed button shows a spinner until the next page arrives (imports take up to a minute)
 addEventListener("submit", ev => ev.defaultPrevented || ev.submitter?.setAttribute("aria-busy", "true"));
 addEventListener("pageshow", () => document.querySelectorAll("button[aria-busy]").forEach(b => b.removeAttribute("aria-busy")));
@@ -1619,13 +1627,23 @@ PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <body><header><nav aria-label="Main"><ul><li><strong>Card picker</strong></li></ul>{tabs}<ul><li>{who}</li></ul></nav></header>
 <main>{err}{body}</main>{js}</body></html>"""
 
-TABS = (("/", "🔎", "Which card"), ("/stores", "🏪", "Stores"), ("/offers", "🎁", "Offers"), ("/cards", "💳", "Cards"),
-        ("/settings", "⚙", "Settings"))
-TAB_PATHS = {"/stores": ("/stores", "/loyalty"), "/offers": ("/offers", "/posts", "/read"), "/cards": ("/cards", "/shares", "/proposals", "/roundup", "/push")}
+# two everyday screens; setting up (cards, stores, sources, reminders) is under Settings
+TABS = (("/", "🔎", "Which card"), ("/offers", "🎁", "Offers"), ("/settings", "⚙", "Settings"))
+TAB_PATHS = {"/offers": ("/offers", "/posts", "/read"),
+             "/settings": ("/settings", "/push", "/cards", "/shares", "/proposals", "/roundup", "/stores", "/loyalty")}
+
+
+BACK = '<p><a href="/settings">← Settings</a></p>'
+
+
+def fold(id_, title, hint, *inner, open_=False):
+    """A Settings/Offers section: one tap opens it, it shows what is inside when closed, and it stays as you left it."""
+    return (f'<details class="keep section" id="{id_}"{" open" if open_ else ""}><summary><b>{title}</b>'
+            f'{f" <span class=muted>{hint}</span>" if hint else ""}</summary>{"".join(inner)}</details>')
 
 
 def tabs(path):
-    """The five screens, the one this address belongs to marked. A bar along the bottom on a phone."""
+    """The three tabs, the one this address belongs to marked (Cards and Stores count as Settings). A bar along the bottom on a phone."""
     here = urllib.parse.urlsplit(path).path
     here = next((tab for tab, starts in TAB_PATHS.items() if here.startswith(starts)), here)
     return '<ul class="tabs">' + "".join(
@@ -1701,11 +1719,7 @@ self.addEventListener("fetch", e => {
 });
 """
 
-PUSH_UI = """<h2>Notifications</h2>
-<p class="muted">Offers ending in 3 days, a new quarter to review and a nudge to activate it, a rate that has left
-its card's page, a new blog post that names one of your cards, and cards whose rates nobody has checked for 90 days.
-Daily at 9:00.</p>
-<button type="button" id="pushon">🔔 Turn on for this device</button>
+PUSH_UI = """<button type="button" id="pushon">🔔 Turn on for this device</button>
 <form class="inline" method="post" action="/push/test"><button class="quiet">Send a test</button></form>
 <p id="pushstatus" role="status"></p>
 <script>
@@ -1909,18 +1923,17 @@ def results(con, me, q, at="", site="", mine_only=False, a=""):
                            for _, c, m, d, end, _, _, sp, *_ in hits)
                  + "".join(f"<div>{loyalty_button(*row)}</div>" for row in loyal)  # a div: <dialog> may not sit in a <p>
                  + f'<p><a href="/offers?{e(urllib.parse.urlencode({"merchant": shop}))}#add">＋ Add an offer{" for " + e(shop) if shop else ""}</a></p>'
+                 + (f'<p><a href="{e(PORTAL_RATES + urllib.parse.quote_plus(shop.strip()))}" target="_blank" rel="noopener noreferrer">'
+                    f'Buying online? Shopping portal rates ↗</a></p>' if shop and p["portals"] else "")
                  + (f'<p><a href="/stores?{e(urllib.parse.urlencode({"name": shop, "category": key}))}#add">＋ Save {e(shop)} as a store</a></p>'
                     if shop and not found else "") + '</div>')
         if len(ranked) > 1:
-            b.append('<h3 class="sub">Other cards</h3><ul class="bars">' + "".join(
-                f'<li><span>{e(n)}<br><span class="muted">{r:g}x {"on " + e(key) if m else "base"}{f" · {e(note)}" if note else ""}</span></span>'
-                f'<b>{fmt(p)}</b><i style="width:{round(100 * p / pct) if pct else 0}%"></i>{note_line(c, r, m, sk)}</li>'
-                for p, n, r, m, note, c, _, _, sk in ranked[1:]) + "</ul>")
+            bars = [f'<li><span>{e(n)}<br><span class="muted">{r:g}x {"on " + e(key) if m else "base"}{f" · {e(note)}" if note else ""}</span></span>'
+                    f'<b>{fmt(p)}</b><i style="width:{round(100 * p / pct) if pct else 0}%"></i>{note_line(c, r, m, sk)}</li>'
+                    for p, n, r, m, note, c, _, _, sk in ranked[1:]]
+            b.append(other_cards(bars))
         b.append(lazy_posts(f"Deals at {shop or key}", q=store, merchant=shop))
-        if shop and p["portals"]:
-            b.append(f'<p><a href="{e(PORTAL_RATES + urllib.parse.quote_plus(shop.strip()))}" target="_blank" rel="noopener noreferrer">'
-                     f'Shopping portal rates for {e(shop)} ↗</a> <span class="muted">(Cashback Monitor; for buying online)</span></p>')
-        label = "Not right, or buying online? Tap what it is:"
+        label = "Wrong category? Pick the right one"
     elif found:  # several saved stores fit what was typed
         b.append('<article class="hero"><h2 tabindex="-1">Which store?</h2><ul>' + "".join(
             f'<li><a class="go" href="/?{e(urllib.parse.urlencode({"q": n, **keep}))}">{e(n)}</a></li>' for n, _ in found) + "</ul></article>")
@@ -1940,10 +1953,25 @@ def results(con, me, q, at="", site="", mine_only=False, a=""):
             + f'<div class="tile"><span>everything else</span><span class="pct">{base[0]:g}%</span>'
               f'<span class="muted">{e(base[1])}</span></div></div>')
         label, skip = "More categories:", {c for c, _ in tiles}  # the tiles already link to theirs
-    b.append(f'<div id="chips"><p class="muted">{label}</p>' + "".join(
+    chips = "".join(
         f'<a class="chip" href="/?{e(urllib.parse.urlencode({"q": c, "at": shop, **keep} if shop else {"q": c, **keep}))}"'
-        f' data-words="{e(chip_words(c))}"{" aria-current=true" if c == key else ""}>{icon(c)}{e(c)}</a>' for c in cats if c not in skip) + "</div>")
+        f' data-words="{e(chip_words(c))}"{" aria-current=true" if c == key else ""}>{icon(c)}{e(c)}</a>' for c in cats if c not in skip)
+    b.append(chip_box(label, chips, bool(key)))
     return "".join(b)
+
+
+def other_cards(bars):
+    """The runners-up: the next 3 shown, the rest folded (FIND_JS draws the same)."""
+    ul = lambda x: f'<ul class="bars">{"".join(x)}</ul>'
+    return ('<h3 class="sub">Other cards</h3>' + ul(bars[:3])
+            + (f'<details class="rest"><summary>All {len(bars)} other cards</summary>{ul(bars[3:])}</details>' if len(bars) > 3 else ""))
+
+
+def chip_box(label, chips, folded):
+    """The category chips; under an answer they are folded, since they only matter when the answer is wrong."""
+    if folded:
+        return f'<details id="chips"><summary>{label}</summary>{chips}</details>'
+    return f'<div id="chips"><p class="muted">{label}</p>{chips}</div>'
 
 
 def mine_line(ranked, own, fmt):
@@ -2045,10 +2073,14 @@ function offlineAnswer(url, d, mine) {
         + `${c ? "on " + h(c) : "(store’s own deal)"} <span class=muted>(${end ? "ends " + h(end) : "no end date"})`
         + `${amount && sp && amount < sp ? `; needs ${usd(sp)}+; you said ${usd(amount)}` : ""}</span></p>`).join("")
       + (found.length == 1 ? d.loyalty.filter(l => l[0] == found[0][0].toLowerCase()).map(l => "<div>" + l[1] + "</div>").join("") : "") + "</div>");
-    if (ranked.length > 1) b.push('<h3 class="sub">Other cards</h3><ul class="bars">' + ranked.slice(1).map(([v, n, r, m, note, c, , , sk]) =>
-      `<li><span>${h(n)}<br><span class="muted">${g(r)}x ${m ? "on " + h(key) : "base"}${note ? " · " + h(note) : ""}</span></span>`
-      + `<b>${fmt(v)}</b><i style="width:${pct ? Math.round(100 * v / pct) : 0}%"></i>${noteLine(c, r, sk)}</li>`).join("") + "</ul>");
-    label = "Not right, or buying online? Tap what it is:";
+    if (ranked.length > 1) {  // as other_cards(): the next 3, the rest folded
+      const bars = ranked.slice(1).map(([v, n, r, m, note, c, , , sk]) =>
+        `<li><span>${h(n)}<br><span class="muted">${g(r)}x ${m ? "on " + h(key) : "base"}${note ? " · " + h(note) : ""}</span></span>`
+        + `<b>${fmt(v)}</b><i style="width:${pct ? Math.round(100 * v / pct) : 0}%"></i>${noteLine(c, r, sk)}</li>`), ul = x => `<ul class="bars">${x.join("")}</ul>`;
+      b.push('<h3 class="sub">Other cards</h3>' + ul(bars.slice(0, 3))
+        + (bars.length > 3 ? `<details class="rest"><summary>All ${bars.length} other cards</summary>${ul(bars.slice(3))}</details>` : ""));
+    }
+    label = "Wrong category? Pick the right one";
   } else if (found.length) {
     b.push('<article class="hero"><h2 tabindex="-1">Which store?</h2><ul>' + found.map(([n]) =>
       `<li><a class="go" href="/?${h(new URLSearchParams({q: n, ...keep}))}">${h(n)}</a></li>`).join("") + "</ul></article>");
@@ -2063,9 +2095,10 @@ function offlineAnswer(url, d, mine) {
       + `<div class="tile"><span>everything else</span><span class="pct">${g(base[0])}%</span><span class="muted">${h(base[1])}</span></div></div>`);
     label = "More categories:"; skip = new Set(tiles);
   }
-  return b.join("") + `<div id="chips"><p class="muted">${label}</p>` + d.cats.filter(([c]) => !skip.has(c)).map(([c, words]) =>
+  const chips = d.cats.filter(([c]) => !skip.has(c)).map(([c, words]) =>
     `<a class="chip" href="/?${h(new URLSearchParams(shop ? {q: c, at: shop, ...keep} : {q: c, ...keep}))}" data-words="${h(words)}"`
-    + `${c == key ? " aria-current=true" : ""}>${icon(c)}${h(c)}</a>`).join("") + "</div>";
+    + `${c == key ? " aria-current=true" : ""}>${icon(c)}${h(c)}</a>`).join("");  // as chip_box(): folded under an answer
+  return b.join("") + (key ? `<details id="chips"><summary>${label}</summary>${chips}</details>` : `<div id="chips"><p class="muted">${label}</p>${chips}</div>`);
 }
 """
 
@@ -2229,24 +2262,28 @@ its login, so add those by hand.</p>
     week = (today + timedelta(days=p["soon_days"])).isoformat()
     soon = [o for o in offers if o[4] and o[4] <= week]
     later = [o for o in offers if o not in soon]
-    b.append(f"<h2>Saved offers ({len(offers)})</h2>" + ("<p class=muted>None yet. Add one above, or from a post below.</p>" if not offers else
-             (f"<h3 class=sub>Ending within {'a week' if p['soon_days'] == 7 else str(p['soon_days']) + ' days'}</h3>{offer_items(soon, today)}" if soon else "")
-             + (f"<h3 class=sub>{'Later' if soon else 'All'}</h3>{offer_items(later, today)}" if later else "")))
-    b.append("<h2>Found on the web</h2><p class=muted>Only posts whose title names the card or store and reads as a deal "
-             f"(a % or $ amount, an offer), from the last {p['post_months']} months; discussions, roundups and ended deals are left out. "
-             "“Read here” shows the post: select the offer and the AI fills the form.</p>")
+    within = "a week" if p["soon_days"] == 7 else str(p["soon_days"]) + " days"
+    b.append(f"<h2>Ending within {within} ({len(soon)})</h2>" + (offer_items(soon, today) if soon else
+             "<p class=muted>Nothing saved ends soon.</p>" if offers else "<p class=muted>No saved offers yet. Add one above, or from a post below.</p>"))
+    if later:
+        b.append(fold("o-saved", f"Your other saved offers ({len(later)})", "later or no end date", offer_items(later, today)))
+    b.append("<h2>Out there</h2><p class=muted>Deal posts from the last "
+             f"{p['post_months']} months that name your card or store. “Read here” shows one: select the offer and the AI fills the form.</p>")
     if cards:
-        b.append("<h3 class=sub>For your cards</h3>")
+        b.append(f'<details class="keep section" id="o-cards"><summary><b>Card offers</b> <span class=muted>{len(cards)} cards</span></summary>')
     for i, n, term in cards:  # under each card: its bank's offer list (if Doctor of Credit has one), then its deals
         shown = p["nicks"].get(str(i)) or n
         b += [lazy_posts(f"{shown}: {heading} (Doctor of Credit)", tag=tag, card=i)
               for tag, (heading, words) in offer_tags(p).items() if any(w in n.lower() for w in words)]
         b.append(lazy_posts(f"{shown}: deals", q=term or card_term(n), card=i))
+    if cards:
+        b.append("</details>")
     if stores:
-        b.append("<h3 class=sub>For your stores</h3>" + "".join(lazy_posts(f"{n}: deals", q=n, merchant=n) for n in stores))
+        b.append(fold("o-stores", "Store deals", f"{len(stores)} stores",
+                      *(lazy_posts(f"{n}: deals", q=n, merchant=n) for n in stores)))
     if p["portals"]:
-        b.append("<h3 class=sub>Shopping portals (buying online)</h3>" + "".join(
-            lazy_posts(f"{h} (Doctor of Credit)", tag=t) for t, h in PORTAL_TAGS.items()))
+        b.append(fold("o-portals", "Shopping portal deals", "for buying online",
+                      *(lazy_posts(f"{h} (Doctor of Credit)", tag=t) for t, h in PORTAL_TAGS.items())))
     return "".join(b)
 
 
@@ -2268,58 +2305,68 @@ def settings_page(con, me, note=""):
         and (r.starts is null or r.starts <= :t) and (r.ends is null or r.ends >= :t)""", {"me": me, "t": iso_today})} | set(p["tiles_off"]))
     cards = con.execute(f"""select id, name || case when owner = :me then '' else ' (' || owner || '’s)' end from cards c
         where {VISIBLE} order by name""", {"me": me}).fetchall()
+    n_cards = sum(1 for _, n in cards if not n.endswith("’s)"))
+    n_stores = con.execute(f"select count(*) from stores s where {STORE_VISIBLE}", {"me": me}).fetchone()[0]
+    look = len(needs_look(con, me, iso_today))
+    row = lambda href, title, hint: (f'<a class="row" href="{href}"><b>{title}</b> <span class=muted>{hint}</span></a>')
     b = ["<h1>Settings</h1>", f'<p class="ok" role="status">{e(note)}</p>' if note else "",
-         '<p class="muted">Only for you: other logins keep their own settings.</p>',
-         "<h2>Blogs searched for deals</h2><p class=muted>Offers → Found on the web, store answers, and the new-post reminder.</p>",
-         form("blogs", "".join(box("blog", n, n not in p["blogs_off"], f'{e(n)} <span class=muted>{e(urllib.parse.urlsplit(u).hostname)}</span>')
-                               for n, u in SOURCES.items())),
-         "".join(f"<div>{remove('del_blog', n, e(n) + ' <span class=muted>' + e(urllib.parse.urlsplit(u).hostname) + '</span>')}</div>"
-                 for n, u in p["my_blogs"]),
-         '<details><summary>＋ Add a blog</summary><form method="post" action="/settings"><input type="hidden" name="section" value="add_blog">'
-         '<label>Name <input name="name" required maxlength="40" placeholder="e.g. One Mile at a Time"></label>'
-         '<label>Address <input name="url" type="url" required placeholder="https://onemileatatime.com/"></label>'
-         '<p class="muted">Works with blogs that run WordPress (most deal blogs): the app checks the blog’s search before saving it.</p>'
-         '<button>Add blog</button></form></details>',
-         "<h2>Bank offer lists</h2><p class=muted>Doctor of Credit’s list of a bank’s offers, shown under each card of that bank on Offers.</p>",
-         form("tags", "".join(box("tag", t, t not in p["tags_off"], e(h)) for t, (h, _) in OFFER_TAGS.items())),
-         "".join(f"<div>{remove('del_tag', t, e(h) + ' <span class=muted>cards named “' + e(w) + '”</span>')}</div>" for t, h, w in p["my_tags"]),
-         '<details><summary>＋ Add a bank’s list</summary><form method="post" action="/settings"><input type="hidden" name="section" value="add_tag">'
-         '<label>Doctor of Credit tag or its address <input name="tag" required maxlength="120" placeholder="citi-merchant-offers"></label>'
-         '<label>For cards whose name has <input name="word" required maxlength="30" placeholder="citi"></label>'
-         '<p class="muted">Open the bank’s tag on doctorofcredit.com and copy the address (…/tag/<b>name</b>/).</p>'
-         '<button>Add list</button></form></details>',
-         "<h2>Other lookups</h2>",
-         form("lookups", box("roundup", "1", p["roundup"], "Quarterly 5% categories: read Doctor of Credit’s roundup for your "
-                             "rotating cards (uses the AI)")
-              + box("places", "1", p["places"], "OpenStreetMap: 📍 Where am I, and a store’s type from the map")
-              + box("wikidata", "1", p["wikidata"], "Wikidata: a store’s type when the map doesn’t know it")
-              + box("portals", "1", p["portals"], "Shopping portals: Doctor of Credit’s portal deals on Offers, and a Cashback "
-                    "Monitor link on a store’s answer")
-              + box("ai", "1", p["ai"], f"AI: reads pages and posts for you <span class=muted>({e(ai_where)})</span>")
-              + '<p class="muted">Off means nothing is sent there; you type the store’s type or the offer yourself.</p>'),
-         "<h2>Reminders</h2>",
-         form("reminders", '<label>Send them at <select name="hour">' + "".join(
-             f'<option value="{h}"{" selected" if h == p["remind_hour"] else ""}>{h}:00</option>' for h in range(24)) + "</select></label>"
-              + "".join(box("remind", k, k not in p["remind_off"], e(v)) for k, v in REMINDERS.items())
-              + '<p class="muted">On this device: Cards → Notifications.</p>'),
-         "<h2>Which card screen</h2><p class=muted>Tiles on the first screen (the rest stay as chips under them).</p>",
-         f"<details><summary>Choose tiles ({len([c for c in tiles if c not in p['tiles_off']])} of {len(tiles)} shown)</summary>",
-         form("tiles", "".join(f'<input type="hidden" name="listed" value="{e(c)}">' + box("tile", c, c not in p["tiles_off"], icon(c) + e(c))
-                               for c in tiles) or "<p class=muted>No card has a special rate yet.</p>"), "</details>",
-         "<h2>Offers screen</h2>",
-         form("offers", f'<label>“Ending soon” means within <input name="soon_days" type="number" min="1" max="60" value="{p["soon_days"]}"'
-              ' inputmode="numeric" class="short"> days</label>'
-              f'<label>Show posts from the last <input name="post_months" type="number" min="1" max="24" value="{p["post_months"]}"'
-              ' inputmode="numeric" class="short"> months</label>'),
-         "<h2>Card nicknames</h2><p class=muted>Shown on Which card and Offers instead of the full name. Empty = the card’s name.</p>",
-         f"<details><summary>Nicknames ({len(p['nicks'])} set)</summary>",
-         form("nicks", "".join(f'<label>{e(n)} <input name="nick_{i}" maxlength="30" value="{e(p["nicks"].get(str(i), ""))}"></label>'
-                               for i, n in cards) or "<p class=muted>No cards yet.</p>"), "</details>",
-         "<h2>Backup</h2><p class=muted>Your own cards (with rates), stores, loyalty cards, offers and these settings, as one file.</p>",
-         '<p><a href="/settings/backup.json" download role="button" class="quiet">Download backup</a></p>'
-         '<label>Restore from a backup file <input type="file" id="restore-file" accept=".json,application/json"></label>'
-         '<p class="muted">Adds what’s missing (by card, store and offer name); nothing here is changed or deleted. Settings are replaced.</p>'
-         '<button type="button" id="restore-go" class="quiet">Restore</button><p id="restore-note" role="status"></p>' + RESTORE_JS]
+         '<nav class="rows" aria-label="Set up">',
+         row("/cards", "💳 Your cards", f"{len(cards)} · add, edit, share{f' · <b>{look} need a look</b>' if look else ''}"),
+         row("/stores", "🏪 Stores and loyalty cards", f"{n_stores} · categories and barcodes"), "</nav>",
+         fold("s-reminders", "🔔 Reminders", f"at {p['remind_hour']}:00 · {len(REMINDERS) - len(p['remind_off'])} of {len(REMINDERS)} kinds",
+              form("reminders", '<label>Send them at <select name="hour">' + "".join(
+                  f'<option value="{h}"{" selected" if h == p["remind_hour"] else ""}>{h}:00</option>' for h in range(24)) + "</select></label>"
+                   + "".join(box("remind", k, k not in p["remind_off"], e(v)) for k, v in REMINDERS.items())),
+              "<p><b>On this phone</b></p>" + PUSH_UI.replace("__KEY__", vapid_public()),
+              '''<form method="post" action="/roundup"><button class="quiet">Check for a new quarter now</button>
+<span class="muted">Looks at Doctor of Credit's quarterly post; also runs daily.</span></form>'''),
+         fold("s-blogs", "📰 Blogs searched for deals", f"{len(blog_sources(p))} on",
+              form("blogs", "".join(box("blog", n, n not in p["blogs_off"], f'{e(n)} <span class=muted>{e(urllib.parse.urlsplit(u).hostname)}</span>')
+                                    for n, u in SOURCES.items())),
+              "".join(f"<div>{remove('del_blog', n, e(n) + ' <span class=muted>' + e(urllib.parse.urlsplit(u).hostname) + '</span>')}</div>"
+                      for n, u in p["my_blogs"]),
+              '<p><b>＋ Add a blog</b></p><form method="post" action="/settings"><input type="hidden" name="section" value="add_blog">'
+              '<label>Name <input name="name" required maxlength="40" placeholder="e.g. One Mile at a Time"></label>'
+              '<label>Address <input name="url" type="url" required placeholder="https://onemileatatime.com/"></label>'
+              '<p class="muted">Works with blogs that run WordPress (most deal blogs): the app checks the blog’s search before saving it.</p>'
+              '<button class="quiet">Add blog</button></form>'),
+         fold("s-tags", "🏦 Bank offer lists", f"{len(offer_tags(p))} on",
+              '<p class=muted>Doctor of Credit’s list of a bank’s offers, shown on Offers for that bank’s cards.</p>',
+              form("tags", "".join(box("tag", t, t not in p["tags_off"], e(h)) for t, (h, _) in OFFER_TAGS.items())),
+              "".join(f"<div>{remove('del_tag', t, e(h) + ' <span class=muted>cards named “' + e(w) + '”</span>')}</div>" for t, h, w in p["my_tags"]),
+              '<p><b>＋ Add a bank’s list</b></p><form method="post" action="/settings"><input type="hidden" name="section" value="add_tag">'
+              '<label>Doctor of Credit tag or its address <input name="tag" required maxlength="120" placeholder="citi-merchant-offers"></label>'
+              '<label>For cards whose name has <input name="word" required maxlength="30" placeholder="citi"></label>'
+              '<p class="muted">Open the bank’s tag on doctorofcredit.com and copy the address (…/tag/<b>name</b>/).</p>'
+              '<button class="quiet">Add list</button></form>'),
+         fold("s-lookups", "🔌 Other lookups", "map, Wikidata, portals, AI",
+              form("lookups", box("roundup", "1", p["roundup"], "Quarterly 5% categories: read Doctor of Credit’s roundup for your "
+                                  "rotating cards (uses the AI)")
+                   + box("places", "1", p["places"], "OpenStreetMap: 📍 Where am I, and a store’s type from the map")
+                   + box("wikidata", "1", p["wikidata"], "Wikidata: a store’s type when the map doesn’t know it")
+                   + box("portals", "1", p["portals"], "Shopping portals: Doctor of Credit’s portal deals on Offers, and a Cashback "
+                         "Monitor link on a store’s answer")
+                   + box("ai", "1", p["ai"], f"AI: reads pages and posts for you <span class=muted>({e(ai_where)})</span>")
+                   + '<p class="muted">Off means nothing is sent there; you type the store’s type or the offer yourself.</p>')),
+         fold("s-screens", "📱 Screens", f"{len([c for c in tiles if c not in p['tiles_off']])} tiles · {len(p['nicks'])} nicknames",
+              "<p><b>Which card: tiles on the first screen</b> <span class=muted>(the rest stay as chips)</span></p>",
+              form("tiles", "".join(f'<input type="hidden" name="listed" value="{e(c)}">' + box("tile", c, c not in p["tiles_off"], icon(c) + e(c))
+                                    for c in tiles) or "<p class=muted>No card has a special rate yet.</p>"),
+              "<p><b>Offers</b></p>",
+              form("offers", f'<label>“Ending soon” means within <input name="soon_days" type="number" min="1" max="60" value="{p["soon_days"]}"'
+                   ' inputmode="numeric" class="short"> days</label>'
+                   f'<label>Show posts from the last <input name="post_months" type="number" min="1" max="24" value="{p["post_months"]}"'
+                   ' inputmode="numeric" class="short"> months</label>'),
+              "<p><b>Card nicknames</b> <span class=muted>(shown instead of the full name; empty = the card’s name)</span></p>",
+              form("nicks", "".join(f'<label>{e(n)} <input name="nick_{i}" maxlength="30" value="{e(p["nicks"].get(str(i), ""))}"></label>'
+                                    for i, n in cards) or "<p class=muted>No cards yet.</p>")),
+         fold("s-backup", "💾 Backup", "download or restore",
+              "<p class=muted>Your own cards (with rates), stores, loyalty cards, offers and these settings, as one file.</p>",
+              '<p><a href="/settings/backup.json" download role="button" class="quiet">Download backup</a></p>'
+              '<label>Restore from a backup file <input type="file" id="restore-file" accept=".json,application/json"></label>'
+              '<p class="muted">Adds what’s missing (by card, store and offer name); nothing here is changed or deleted. Settings are replaced.</p>'
+              '<button type="button" id="restore-go" class="quiet">Restore</button><p id="restore-note" role="status"></p>' + RESTORE_JS),
+         '<p class="muted">Only for you: other logins keep their own settings.</p>']
     return "".join(b)
 
 
@@ -2551,7 +2598,7 @@ onsubmit="return confirm('Delete this store, its loyalty cards and its own offer
         return "".join(b)
     rows = con.execute(f"select id, name, category, owner from stores s where {STORE_VISIBLE} order by owner != :me, lower(name)",
                        {"me": me}).fetchall()
-    b = ["<h1>Stores</h1>", "<p class=muted>No stores yet. Add the shops where you show a loyalty card or get deals.</p>"
+    b = [BACK, "<h1>Stores</h1>", "<p class=muted>No stores yet. Add the shops where you show a loyalty card or get deals.</p>"
          if not rows else '<ul class="offers">' + "".join(
         f'<li><span><a href="/stores?id={i}"><b>{e(n)}</b></a><br><span class="muted">{icon(c) if c else ""}{e(c or "category not set")}'
         f'{"" if o == me else " · shared by " + e(o)}</span></span></li>' for i, n, c, o in rows) + "</ul>"]
@@ -2774,14 +2821,14 @@ Reading again asks the AI for the rates the page shows now and fills this form f
 
     rows = con.execute(f"select id, name, base_rate, point_value, owner, rotating, source_url, checked, base_quote, base_ok, facts "
                        f"from cards c where {VISIBLE} order by owner != :me, name", {"me": me}).fetchall()
-    b = [msg]
+    b = [BACK, msg]
     look = needs_look(con, me, today)
-    if look:
-        b.append('<article><h2 class="sub">Needs a look</h2><ul>' + "".join(
+    if look:  # folded when long, so the cards stay near the top
+        b.append(f'<article><details{" open" if len(look) <= 3 else ""}><summary><b>Needs a look ({len(look)})</b></summary><ul>' + "".join(
             f'<li><a href="/cards?edit={i}">{e(n)}</a>: {e(what)}' + (
                 f' <form class="inline" method="post" action="/cards/looked"><input type="hidden" name="id" value="{i}">'
                 f'<button class="quiet small">Still right</button></form>' if what.startswith(STALE) else "") + "</li>"
-            for i, n, what in look) + "</ul></article>")
+            for i, n, what in look) + "</ul></details></article>")
     props = con.execute("""select p.id, c.name, p.category, p.rate, p.starts, p.ends, p.post_title, p.post_link
         from proposals p join cards c on c.id = p.card_id where c.owner = ? order by p.post_link, c.name""", (me,)).fetchall()
     if props:
@@ -2797,23 +2844,27 @@ Reading again asks the AI for the rates the page shows now and fills this form f
         tags = "".join(f'<span class="tag{" old" if r[3] and r[3] < today else ""}">{e(rule_label(*r[:5]))}</span>' for r in rules)
         cls, words = card_status(url, checked, [base_ok] * bool(base_quote) + [r[6] for r in rules if r[5]])
         facts = " · ".join(x for x in (facts or "").split(" · ") if not x.startswith("Welcome offer"))  # you hold it: no sign-up noise
-        return f'''<article class="card"><div class="face face-{face(n)}"><h3>{f'<a href="/cards?edit={i}">{e(n)}</a>' if own == me else e(n)}</h3>
-<p>{base:g}x on everything else · ${pv:g} a point{f" · shared by {e(own)}" if own != me else ""}{" · 🔄 rotating" if rot else ""}</p></div>
-<p>{tags or '<span class=muted>No categories yet.</span>'}</p>{f'<p class="muted">{e(facts)}</p>' if facts else ""}<p><span class="badge {cls}">{e(words)}</span></p>
+        # folded to its face: the name and its best rates; tap for every rate, status and actions
+        live = sorted((r for r in rules if active(r[2], r[3], today)), key=lambda r: -r[1])
+        best = " · ".join(f"{r[1]:g}x {e(r[0])}" for r in live[:3]) + (f" · +{len(live) - 3} more" if len(live) > 3 else "")
+        return f'''<article class="card"><details><summary class="face face-{face(n)}"><h3>{e(n)}</h3>
+<p>{best + "<br>" if best else ""}{base:g}x on everything else{f" · shared by {e(own)}" if own != me else ""}{" · 🔄 rotating" if rot else ""}</p></summary>
+<div class="body"><p>{tags or '<span class=muted>No categories yet.</span>'}</p><p class="muted">${pv:g} a point</p>{f'<p class="muted">{e(facts)}</p>' if facts else ""}<p><span class="badge {cls}">{e(words)}</span></p>
 <div class="actions">{f'<a href="/cards?edit={i}" role="button" class="quiet small">Edit</a>' if own == me else ""}
 <a href="/offers?card={i}#add" aria-label="Add an offer on {e(n)}">＋ Offer</a></div>
 <details class="more"><summary class="muted">More</summary><div class="actions">
 <a href="/cards/json?id={i}" target="_blank" aria-label="Card details as JSON for {e(n)}">Card details (JSON)</a>
 {f"""<form class="inline" method="post" action="/cards/delete" onsubmit="return confirm('Delete this card, its offers and its history? People you share it with lose it too.')">
-<input type="hidden" name="id" value="{i}"><button class="small del" aria-label="Delete {e(n)}">Delete card</button></form>""" if own == me else ""}</div></details></article>'''
+<input type="hidden" name="id" value="{i}"><button class="small del" aria-label="Delete {e(n)}">Delete card</button></form>""" if own == me else ""}</div></details></div></details></article>'''
 
-    b.append("<h1>Your cards</h1>" + ("<p class=muted>None yet. Add the cards you carry below.</p>" if not rows else
-             '<div class="cards">' + "".join(card(*r) for r in rows) + "</div>"))
+    b.append(f'<h1>Your cards{f" ({len(rows)})" if rows else ""}</h1><p><a href="#add" role="button">＋ Add a card</a></p>'
+             + ("<p class=muted>None yet. Add the cards you carry below.</p>" if not rows else
+                '<p class="muted">Tap a card for all its rates, Edit and more.</p><div class="cards">' + "".join(card(*r) for r in rows) + "</div>"))
     if any(r[4] == me and r[6] for r in rows):
         b.append('''<form method="post" action="/cards/check"><button class="quiet">Check all rates against their pages</button>
 <span class="muted">Also runs by itself once a week per card.</span></form>''')
 
-    b.append("<h2>Add a card</h2>")
+    b.append('<h2 id="add">Add a card</h2>')
     b.append(f'''<details name="add"{" open" if not rows else ""} class="lazy" data-src="/cards/open?part=1" data-wait="Getting the card list…">
 <summary>Find a card (US cards)</summary><div><a href="/cards/open">Open the list</a></div></details>''')
     b.append('''<details name="add"><summary>From the card's web page</summary><form method="post" action="/cards/import">
@@ -2832,9 +2883,7 @@ Nothing is saved until you press Save.</span></form>
     () => ev.target.textContent = "Copied", () => {{ t.select(); document.execCommand("copy"); ev.target.textContent = "Copied"; }}); }};</script></details>''')
     b.append(f'<details name="add"><summary>Type it in</summary>{card_form("")}</details>')
 
-    b.append("<h2>Reminders and news</h2>" + PUSH_UI.replace("<h2>Notifications</h2>", "").replace("__KEY__", vapid_public()))
-    b.append('''<form method="post" action="/roundup"><button class="quiet">Check for a new quarter now</button>
-<span class="muted">Looks at Doctor of Credit's quarterly post; also runs daily.</span></form>''')
+    b.append('<p class="muted">Notifications on this phone, and when they come: <a href="/settings#reminders">Settings → Reminders</a>.</p>')
     return "".join(b)
 
 
@@ -3020,8 +3069,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/push/test":
             n = push("Card picker", "Notifications work on this device.", "/", [me])
             with db() as con:
-                return self.send(cards_page(con, me, "", f"Test sent to {n} device(s)." if n else
-                                            "No device got it. Tap 'Turn on for this device' first."))
+                return self.send(settings_page(con, me, f"Test sent to {n} device(s)." if n else
+                                               "No device got it. Tap 'Turn on for this device' first."))
         f = {k: v[0].strip() for k, v in urllib.parse.parse_qs(raw).items()}
         if self.path == "/settings":
             with db() as con:
