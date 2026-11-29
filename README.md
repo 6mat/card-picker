@@ -152,6 +152,9 @@ Nothing here is saved by itself. Each post has two links:
   if none matches). An end date that is unreadable or already past is left empty.
   Saving an offer here doesn't add it to your bank card: Amex and Chase offers are still added in the bank's app.
 - **Save as offer** fills the form with just the post's title (no AI).
+- Offers screen → **Shopping portals (buying online)**: Doctor of Credit's `shopping-portals`, `rakuten` and `topcashback`
+  tags (portal bonuses and promos). A store's answer on Which card links to **Shopping portal rates** on Cashback Monitor
+  (~40 portals' rates for that store; a link only, nothing is fetched: the site has no feed and turns AI crawlers away).
 - Offers screen → **Found on the web**, per card: Doctor of Credit's Amex, Chase or Capital One Offers list (for that bank's
   cards; the card is then picked for you on the offer form), and a search of
   five deal blogs for the card's name (or the card's "words to search" box): Doctor of Credit, Frequent Miler,
@@ -209,7 +212,7 @@ Mozilla's for Firefox), encrypted end to end.
   search before saving it; public https sites only).
 - **Bank offer lists**: Doctor of Credit's Amex / Chase / Capital One offer tags on or off, or add another tag for cards
   whose name has a word you give.
-- **Other lookups**: the quarterly roundup check, OpenStreetMap (Where am I, store type), Wikidata, and the AI. Off means
+- **Other lookups**: the quarterly roundup check, OpenStreetMap (Where am I, store type), Wikidata, shopping portals, and the AI. Off means
   nothing is sent there; with AI off, "Fill offer" and card import say so and you type it yourself.
 - **Reminders**: the hour and which kinds. **Which card**: which category tiles show. **Offers**: days that count as
   "ending soon", months of posts. **Card nicknames**: shown on Which card and Offers.

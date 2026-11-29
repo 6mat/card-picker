@@ -20,7 +20,7 @@ Push a tag `vX.Y.Z`: `.github/workflows/release.yml` runs the self-test in the i
 ## Files
 | Path | What |
 | --- | --- |
-| `app/app.py` | The whole app: 3,941 lines (pages, CSS, JS, SQL, jobs, self-test) |
+| `app/app.py` | The whole app: 3,957 lines (pages, CSS, JS, SQL, jobs, self-test) |
 | `app/pico.css` | Pico CSS v2.1.1, served locally |
 | `app/barcode-detector.js`, `app/zxing_reader.wasm` | Barcode scanning (drawing: `zxing-cpp` on the server, branch `barcode-b`), served locally (`STATIC`); versions, licences, sha256 in [integrations](docs/integrations.md#local-no-network) |
 | `compose.yml` | `app` (released image, no port) + `auth` (oauth2-proxy, port 8796) |

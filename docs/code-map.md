@@ -10,6 +10,7 @@ Back to [CLAUDE.md](../CLAUDE.md). Every function has a docstring; this page say
 | `SOURCES` | The five blogs searched |
 | `BONUS_POST` | Post titles about getting a card (sign-up bonus, referral, card review), hidden in a card's news |
 | `OFFER_TAGS` | Doctor of Credit's Amex Offers and Chase Offers tag feeds, and which banks they belong to |
+| `PORTAL_TAGS`, `PORTAL_RATES` | Doctor of Credit's shopping-portal tags (Offers screen); Cashback Monitor search link (a store's answer); Settings switch `portals` |
 | `FACES`, `CATEGORY_ICON`, `CATEGORY_HINTS` | Card colours per bank, emoji per category, extra words a chip is found by |
 | `ISSUERS` | Bank names stripped from a card name before searching blogs |
 | `CARD_TEMPLATE`, `CARD_EXAMPLE` | The one card JSON format (import, paste, export) |

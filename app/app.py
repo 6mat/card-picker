@@ -76,6 +76,10 @@ SOURCES = {"Doctor of Credit": DOC, "Frequent Miler": "https://frequentmiler.com
 # Doctor of Credit tags that list a bank's own offers: tag -> (heading, words in a card name that mean this bank)
 OFFER_TAGS = {"amex-offers": ("Amex Offers", ("american express", "amex")), "chase-offers": ("Chase Offers", ("chase",)),
               "capital-one-offers": ("Capital One Offers", ("capital one",))}
+# Doctor of Credit tags for shopping-portal deals (buying online through a portal), shown on Offers; tag -> heading
+PORTAL_TAGS = {"shopping-portals": "Shopping portals", "rakuten": "Rakuten", "topcashback": "TopCashback"}
+# a store's rates on ~40 portals; a link only: the site has no feed and its robots.txt turns AI crawlers away
+PORTAL_RATES = "https://www.cashbackmonitor.com/search.php?q="
 CATEGORY_ICON = {"amazon": "📦", "car rental": "🚗", "department stores": "🏬", "dining": "🍽", "drugstores": "💊",
                  "entertainment": "🎟", "ev charging": "🔌", "flights": "✈", "gas": "⛽", "groceries": "🛒",
                  "home improvement": "🔨", "hotels": "🏨", "online groceries": "🥕", "online shopping": "🛍",
@@ -94,7 +98,7 @@ VAPID_FILE = os.path.join(os.path.dirname(DB), "vapid_private.pem")
 PUSH_CONTACT = "https://" + os.environ.get("CARDS_HOST", "cards.example.com")  # VAPID 'sub': who push services contact about this sender
 # Settings tab: each login's own choices (table settings, JSON values); a key never saved is its default here
 DEFAULTS = {"blogs_off": [], "my_blogs": [], "tags_off": [], "my_tags": [], "roundup": True, "places": True, "wikidata": True,
-            "ai": True, "remind_hour": 9, "remind_off": [], "tiles_off": [], "soon_days": 7, "post_months": 4, "nicks": {}}
+            "ai": True, "portals": True, "remind_hour": 9, "remind_off": [], "tiles_off": [], "soon_days": 7, "post_months": 4, "nicks": {}}
 REMINDERS = {"ending": "An offer ends within 3 days", "quarter": "A card’s new quarter started (did you activate it?)",
              "roundup": "New quarterly categories to review", "news": "A new blog post names one of your cards",
              "recheck": "A card’s page no longer shows a saved rate", "stale": "Rates not checked for 90 days"}
@@ -1913,6 +1917,9 @@ def results(con, me, q, at="", site="", mine_only=False, a=""):
                 f'<b>{fmt(p)}</b><i style="width:{round(100 * p / pct) if pct else 0}%"></i>{note_line(c, r, m, sk)}</li>'
                 for p, n, r, m, note, c, _, _, sk in ranked[1:]) + "</ul>")
         b.append(lazy_posts(f"Deals at {shop or key}", q=store, merchant=shop))
+        if shop and p["portals"]:
+            b.append(f'<p><a href="{e(PORTAL_RATES + urllib.parse.quote_plus(shop.strip()))}" target="_blank" rel="noopener noreferrer">'
+                     f'Shopping portal rates for {e(shop)} ↗</a> <span class="muted">(Cashback Monitor; for buying online)</span></p>')
         label = "Not right, or buying online? Tap what it is:"
     elif found:  # several saved stores fit what was typed
         b.append('<article class="hero"><h2 tabindex="-1">Which store?</h2><ul>' + "".join(
@@ -2237,6 +2244,9 @@ its login, so add those by hand.</p>
         b.append(lazy_posts(f"{shown}: deals", q=term or card_term(n), card=i))
     if stores:
         b.append("<h3 class=sub>For your stores</h3>" + "".join(lazy_posts(f"{n}: deals", q=n, merchant=n) for n in stores))
+    if p["portals"]:
+        b.append("<h3 class=sub>Shopping portals (buying online)</h3>" + "".join(
+            lazy_posts(f"{h} (Doctor of Credit)", tag=t) for t, h in PORTAL_TAGS.items()))
     return "".join(b)
 
 
@@ -2283,6 +2293,8 @@ def settings_page(con, me, note=""):
                              "rotating cards (uses the AI)")
               + box("places", "1", p["places"], "OpenStreetMap: 📍 Where am I, and a store’s type from the map")
               + box("wikidata", "1", p["wikidata"], "Wikidata: a store’s type when the map doesn’t know it")
+              + box("portals", "1", p["portals"], "Shopping portals: Doctor of Credit’s portal deals on Offers, and a Cashback "
+                    "Monitor link on a store’s answer")
               + box("ai", "1", p["ai"], f"AI: reads pages and posts for you <span class=muted>({e(ai_where)})</span>")
               + '<p class="muted">Off means nothing is sent there; you type the store’s type or the offer yourself.</p>'),
          "<h2>Reminders</h2>",
@@ -2360,7 +2372,7 @@ def save_settings(con, me, f, multi):
     elif s == "del_tag":
         set_pref(con, me, "my_tags", [t for t in p["my_tags"] if t[0] != f.get("name")])
     elif s == "lookups":
-        for k in ("roundup", "places", "wikidata", "ai"):
+        for k in ("roundup", "places", "wikidata", "ai", "portals"):
             set_pref(con, me, k, k in multi)
     elif s == "reminders":
         set_pref(con, me, "remind_hour", int(number(f.get("hour", ""), "hour", 0, 23)))
@@ -2926,7 +2938,7 @@ class Handler(BaseHTTPRequestHandler):
                 term, tag = qs.get("q", [""])[0][:80].strip(), qs.get("tag", [""])[0]
                 offer = {k: qs[k][0][:80] for k in ("card", "merchant") if qs.get(k)}
                 p = prefs(con, me)
-                months, tags = p["post_months"], offer_tags(p)
+                months, tags = p["post_months"], {**offer_tags(p), **({t: (h, ()) for t, h in PORTAL_TAGS.items()} if p["portals"] else {})}
                 if tag in tags:
                     got = feed(f"{DOC}tag/{tag}/feed/")
                     title, silent, hidden = tags[tag][0], [], 0
@@ -3878,10 +3890,14 @@ def access_test():
         assert con.execute("select facts from cards where name = 'Fee card'").fetchone() == ("Annual fee $95",)
     assert call("alex", "/cards") == 200
     # Settings: each login's own, checked, and used by the screens, the AI switch and the reminder jobs
+    assert 'href="https://www.cashbackmonitor.com/search.php?q=Safeway"' in page("alex", "/?q=safeway&part=1")[1]
+    assert "tag=shopping-portals" in page("alex", "/offers")[1]
     assert call("alex", "/settings") == 200 and call("alex", "/settings", section="lookups", roundup="1") == 303
     with db() as con:
-        assert [prefs(con, "alex")[k] for k in ("roundup", "places", "wikidata", "ai")] == [True, False, False, False]
+        assert [prefs(con, "alex")[k] for k in ("roundup", "places", "wikidata", "ai", "portals")] == [True, False, False, False, False]
         assert prefs(con, "friend")["ai"] is True
+    assert "cashbackmonitor" not in page("alex", "/?q=safeway&part=1")[1] and "Shopping portals" not in page("alex", "/offers")[1]
+    assert call("alex", "/posts?tag=rakuten") == 404
     assert "AI is off in Settings" in page("alex", "/offers/fill", text=sel)[1]
     assert "off in Settings" in page("alex", "/near?lat=1&lon=1")[1] and '<p hidden><button type="button" id="near"' in page("alex", "/")[1]
     assert call("alex", "/settings", section="reminders", hour="25") == 400
